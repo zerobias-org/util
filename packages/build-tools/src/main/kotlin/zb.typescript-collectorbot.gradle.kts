@@ -354,20 +354,21 @@ val restorePackageJson by tasks.registering {
 // runs `npm ci --omit=dev --ignore-scripts` against the downloaded tarball
 // and requires a lockfile inside. npm's `pack` hard-excludes
 // package-lock.json but auto-includes npm-shrinkwrap.json (that's its
-// dedicated purpose). The two file formats are identical, so a plain copy
-// is enough — no need for `npm shrinkwrap` which would destructively
-// rename the lock file.
+// dedicated purpose). The two file formats are identical, so the lockfile is
+// written out as the shrinkwrap, without its registry URLs (NpmShrinkwrap) —
+// no need for `npm shrinkwrap` which would destructively rename the lock file.
 //
 // Mirrors the pattern used by zerobias-org/collectorbot's scripts/publish.sh.
 val stageShrinkwrapForPublish by tasks.registering {
     group = "publish"
-    description = "Copy package-lock.json to npm-shrinkwrap.json so the publish tarball contains a lockfile"
+    description = "Write package-lock.json as npm-shrinkwrap.json, without registry URLs, so the publish tarball contains a lockfile"
     doLast {
         val lock = project.file("package-lock.json")
         val shrink = project.file("npm-shrinkwrap.json")
         if (lock.exists()) {
-            lock.copyTo(shrink, overwrite = true)
-            logger.lifecycle("Staged npm-shrinkwrap.json from package-lock.json for publish")
+            val served = com.zerobias.buildtools.util.NpmRegistry.serves(project.projectDir, nvmNodeBinDir) { logger.warn(it) }
+            val removed = com.zerobias.buildtools.util.NpmShrinkwrap.stage(lock, shrink, served) { logger.warn(it) }
+            logger.lifecycle("Staged npm-shrinkwrap.json from package-lock.json for publish ($removed registry URLs removed)")
         } else {
             logger.warn("No package-lock.json found — tarball will not contain a lockfile")
         }
