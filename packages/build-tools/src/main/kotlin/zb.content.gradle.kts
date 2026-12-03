@@ -4,6 +4,8 @@ import com.github.gradle.node.npm.task.NpmTask
 import com.zerobias.buildtools.tasks.OrgPublish
 import com.zerobias.buildtools.tasks.registerDataloader
 import com.zerobias.buildtools.tasks.resolveDataloaderForceMode
+import com.zerobias.buildtools.util.NpmRegistry
+import com.zerobias.buildtools.util.NpmShrinkwrap
 import com.zerobias.buildtools.util.PackageJsonReader
 import com.zerobias.buildtools.util.declareNodeModulesOutput
 
@@ -301,20 +303,25 @@ val restorePackageJson by tasks.registering {
 // publish.sh which runs `npm shrinkwrap` before publish.
 // A package that commits its own npm-shrinkwrap.json (suite, vendor) keeps it:
 // staging never overwrites it and cleanup only removes a file staging created.
+// Either one ships without registry URLs (NpmShrinkwrap): the staged copy is
+// written without them, and publishNpmExec rewrites a committed one for the
+// publish only and puts it back.
 var shrinkwrapStaged = false
+var committedShrinkwrap: ByteArray? = null
 
 val stageShrinkwrapForPublish by tasks.registering {
     group = "publish"
-    description = "Copy package-lock.json to npm-shrinkwrap.json for the publish tarball"
+    description = "Write package-lock.json as npm-shrinkwrap.json, without registry URLs, for the publish tarball"
     doLast {
         val lock = project.file("package-lock.json")
         val shrink = project.file("npm-shrinkwrap.json")
         if (shrink.exists()) {
             logger.lifecycle("Using committed npm-shrinkwrap.json")
         } else if (lock.exists()) {
-            lock.copyTo(shrink)
+            val served = NpmRegistry.serves(project.projectDir, nvmNodeBinDir) { logger.warn(it) }
+            val removed = NpmShrinkwrap.stage(lock, shrink, served) { logger.warn(it) }
             shrinkwrapStaged = true
-            logger.lifecycle("Staged npm-shrinkwrap.json from package-lock.json")
+            logger.lifecycle("Staged npm-shrinkwrap.json from package-lock.json ($removed registry URLs removed)")
         } else {
             logger.warn("No package-lock.json found — tarball will not contain a lockfile")
         }
@@ -323,9 +330,14 @@ val stageShrinkwrapForPublish by tasks.registering {
 
 val cleanupShrinkwrapAfterPublish by tasks.registering {
     group = "publish"
-    description = "Remove ephemeral npm-shrinkwrap.json after publish (idempotent)"
+    description = "Remove the staged npm-shrinkwrap.json, or restore the committed one, after publish (idempotent)"
     doLast {
         val shrink = project.file("npm-shrinkwrap.json")
+        committedShrinkwrap?.let {
+            shrink.writeBytes(it)
+            committedShrinkwrap = null
+            logger.lifecycle("Restored committed npm-shrinkwrap.json")
+        }
         if (shrinkwrapStaged && shrink.exists() && shrink.delete()) {
             shrinkwrapStaged = false
             logger.lifecycle("Removed ephemeral npm-shrinkwrap.json")
@@ -381,9 +393,17 @@ val publishNpmExec by tasks.registering(NpmTask::class) {
         }
         // CHANGELOG.md goes into the tarball: listed in `files` for the publish only, and taken out again in doLast.
         packageJsonBeforeChangelog = com.zerobias.buildtools.util.ChangelogWriter.shipWith(project.file("package.json"))
+        // A committed shrinkwrap that npm packs ships without registry URLs: rewritten for the publish only, and put back in doLast.
+        if (!shrinkwrapStaged && NpmShrinkwrap.isPacked(project.file("package.json"))) {
+            val served = NpmRegistry.serves(project.projectDir, nvmNodeBinDir) { logger.warn(it) }
+            committedShrinkwrap = NpmShrinkwrap.stripInPlace(project.file("npm-shrinkwrap.json"), served) { logger.warn(it) }
+            if (committedShrinkwrap != null) logger.lifecycle("Publishing the committed npm-shrinkwrap.json without its registry URLs")
+        }
     }
     doLast {
         runCatching { packageJsonBeforeChangelog?.let { project.file("package.json").writeText(it) } }
+        runCatching { committedShrinkwrap?.let { project.file("npm-shrinkwrap.json").writeBytes(it) } }
+            .onSuccess { committedShrinkwrap = null }
         val (name, _) = readPackageNameVersion()
         stagedPackages.add(name to project.projectDir)
     }

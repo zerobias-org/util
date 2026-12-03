@@ -256,7 +256,7 @@ are doubly gated.
 Also skipped, but **not** for org-specific reasons:
 
 - `publishSdkExec` — `onlyIf { hasOpenApiSdk }`, default `false` (`zb.base:25`, `zb.typescript:1845`)
-- `generateShrinkwrap` / `cleanupShrinkwrap` — require `npm-shrinkwrap.json` in the package's `files` array (`zb.typescript:1249,1260-1266`); no `module` package declares it
+- `generateShrinkwrap` / `cleanupShrinkwrap` — require `npm-shrinkwrap.json` in the package's `files` array (`zb.typescript:1271,1285-1296`); no `module` package declares it
 - `gate`, `writeGateStamp`, all validate/lint/test/build tasks — valid gate stamp (`zb.base:1284-1290`)
 
 **Net effect: no git side effects whatsoever.** No commit, no tag, no push,
