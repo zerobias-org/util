@@ -362,6 +362,17 @@ fun resolveGradleVersion(pkgDir: java.io.File): String? {
 
 val javaPublishFile = rootProject.file("$ZBB_GRADLE_DIR/java-publish.json")
 
+/**
+ * Minutes one Java package's upload may take before publishJavaPackages stops it.
+ *
+ * The limit exists to end a hung upload, so it has to sit well above a slow one. build-tools uploads its
+ * main artifact and then one marker per plugin id, about ten small files each, one after another: about
+ * 5 minutes when GitHub Packages takes 1.3 seconds per file. On 2026-12-03 it took 4 seconds per file,
+ * a full upload needed about 20 minutes, and the former 10-minute limit stopped two releases part-way.
+ * A stopped upload leaves a version with only some of its plugin markers and no tag.
+ */
+val javaPublishLimitMinutes = 45L
+
 val publishJavaPackages = tasks.register("publishJavaPackages") {
     group = "monorepo"
     description = "Publish Java packages (zb.maven-central-publish consumers) to Maven Central and tag"
@@ -461,10 +472,21 @@ val publishJavaPackages = tasks.register("publishJavaPackages") {
                 .directory(pkgDir)
                 .inheritIO()
                 .start()
-            val finished = publishProc.waitFor(10, java.util.concurrent.TimeUnit.MINUTES)
-            if (!finished || publishProc.exitValue() != 0) {
-                if (!finished) publishProc.destroyForcibly()
-                logger.error("[java-publish] $name PUBLISH FAILED (GitHub Packages / mavenLocal)")
+            val finished = publishProc.waitFor(javaPublishLimitMinutes, java.util.concurrent.TimeUnit.MINUTES)
+            if (!finished) {
+                publishProc.destroyForcibly()
+                logger.error(
+                    "[java-publish] $name PUBLISH TIMED OUT after $javaPublishLimitMinutes minutes " +
+                        "(GitHub Packages / mavenLocal); $version may be partly published"
+                )
+                failures.add(name)
+                continue
+            }
+            if (publishProc.exitValue() != 0) {
+                logger.error(
+                    "[java-publish] $name PUBLISH FAILED (GitHub Packages / mavenLocal), " +
+                        "exit code ${publishProc.exitValue()}"
+                )
                 failures.add(name)
                 continue
             }
