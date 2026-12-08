@@ -302,6 +302,19 @@ async function tryPrepublish(targetPath: string): Promise<PrepublishHandle | nul
   };
 }
 
+/**
+ * The dist-tag to publish `version` under: undefined (npm's default, `latest`) for a
+ * release, the prerelease's first identifier for a prerelease (`1.8.0-iter.17` → `iter`,
+ * `2.0.0-rc.1` → `rc`). A purely numeric identifier (`1.0.0-1`) can't be a dist-tag —
+ * npm rejects tags that parse as a version or range — so it becomes `pre`.
+ */
+export function publishTagFor(version: string): string | undefined {
+  const pre = /^\d+\.\d+\.\d+-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)(?:\+.*)?$/.exec(version)?.[1];
+  if (!pre) return undefined;
+  const id = pre.split('.')[0];
+  return /^\d+$/.test(id) ? 'pre' : id;
+}
+
 async function handlePublish(args: string[], slot: Slot): Promise<void> {
   const healthy = await isRegistryHealthy(slot);
   if (!healthy) {
@@ -395,8 +408,13 @@ async function handlePublish(args: string[], slot: Slot): Promise<void> {
       join(tmpDir, 'package'),
     );
 
+    // npm 11 refuses to publish a prerelease without --tag ("You must specify
+    // a tag using --tag when publishing a prerelease version"), and before 11 it
+    // moved `latest` to it. Dev-loop publishes are prereleases (`-iter.<ts>`,
+    // com/node BUILD-SPEC §3.7), so tag them by their prerelease id.
+    const tag = publishTagFor(version);
     const publishCode = await exec(
-      `npm publish "${repackPath}" --userconfig "${tmpNpmrc}"`,
+      `npm publish "${repackPath}" --userconfig "${tmpNpmrc}"${tag ? ` --tag "${tag}"` : ''}`,
       join(tmpDir, 'package'),
     );
 

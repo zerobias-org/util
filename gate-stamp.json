@@ -615,8 +615,8 @@
     },
     "@zerobias-org/zbb": {
       "version": "1.0.18",
-      "sourceHash": "57b250a6407431bc6a573d56fb932f0e83021fcfcff18a9d65dded28d7ae1bc1",
-      "testHash": "a9deaf311f100c16d80e6b7aab1e0e87a8eec4c7942f8748997721aa283b3a7c",
+      "sourceHash": "8cde677f0c58fcb0030b8eacee98fa9ea70ffd297adf82353c2fbc57cc5bf6fd",
+      "testHash": "1299cb11a5a7358f45610d166f1a21c2196c9b5d4aa2bc77b2f2435791281693",
       "tasks": {
         "lint": "passed",
         "compile": "passed",

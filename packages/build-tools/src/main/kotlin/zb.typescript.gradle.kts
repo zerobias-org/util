@@ -1264,9 +1264,10 @@ val flattenConnectionProfileForPublish by tasks.registering {
 //
 // Opt-in: fires only when package.json's "files" array lists
 // "npm-shrinkwrap.json" AND a package-lock.json exists. Generates the
-// shrinkwrap right before `npm publish`; a finalizer removes it after, so
-// the working tree continues to track only package-lock.json
-// (npm-shrinkwrap.json should be gitignored as a build artifact).
+// shrinkwrap, without registry URLs (NpmShrinkwrap), right before
+// `npm publish`; a finalizer removes it after, so the working tree continues
+// to track only package-lock.json (npm-shrinkwrap.json should be gitignored
+// as a build artifact).
 val cleanupShrinkwrap by tasks.registering {
     group = "publish"
     description = "Remove generated npm-shrinkwrap.json after npm publish"
@@ -1283,7 +1284,7 @@ val cleanupShrinkwrap by tasks.registering {
 
 val generateShrinkwrap by tasks.registering {
     group = "publish"
-    description = "Generate npm-shrinkwrap.json from package-lock.json before npm publish"
+    description = "Generate npm-shrinkwrap.json from package-lock.json, without registry URLs, before npm publish"
     finalizedBy(cleanupShrinkwrap)
     onlyIf {
         val pkgFile = project.file("package.json")
@@ -1295,8 +1296,9 @@ val generateShrinkwrap by tasks.registering {
     doFirst {
         val lockFile = project.file("package-lock.json")
         val swFile = project.file("npm-shrinkwrap.json")
-        lockFile.copyTo(swFile, overwrite = true)
-        logger.lifecycle("[generateShrinkwrap] generated npm-shrinkwrap.json from package-lock.json")
+        val served = com.zerobias.buildtools.util.NpmRegistry.serves(project.projectDir, nvmNodeBinDir) { logger.warn(it) }
+        val removed = com.zerobias.buildtools.util.NpmShrinkwrap.stage(lockFile, swFile, served) { logger.warn(it) }
+        logger.lifecycle("[generateShrinkwrap] generated npm-shrinkwrap.json from package-lock.json ($removed registry URLs removed)")
     }
 }
 

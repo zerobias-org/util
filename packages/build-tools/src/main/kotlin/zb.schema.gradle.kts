@@ -220,14 +220,15 @@ val restoreTsPackageJson by tasks.registering {
 
 val stageTsShrinkwrap by tasks.registering {
     group = "publish"
-    description = "Copy ts/package-lock.json → ts/npm-shrinkwrap.json so the tarball ships a lockfile"
+    description = "Write ts/package-lock.json as ts/npm-shrinkwrap.json, without registry URLs, so the tarball ships a lockfile"
     onlyIf { !isTsTwinSkipped() }
     doLast {
         val lock = tsDir().resolve("package-lock.json")
         val shrink = tsDir().resolve("npm-shrinkwrap.json")
         if (lock.exists()) {
-            lock.copyTo(shrink, overwrite = true)
-            logger.lifecycle("[zb.schema] Staged ts/npm-shrinkwrap.json from ts/package-lock.json")
+            val served = com.zerobias.buildtools.util.NpmRegistry.serves(tsDir()) { logger.warn(it) }
+            val removed = com.zerobias.buildtools.util.NpmShrinkwrap.stage(lock, shrink, served) { logger.warn(it) }
+            logger.lifecycle("[zb.schema] Staged ts/npm-shrinkwrap.json from ts/package-lock.json ($removed registry URLs removed)")
         }
     }
 }
