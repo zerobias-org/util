@@ -9,7 +9,7 @@ import { SecretNode } from '../generated/model/index.js';
 import { TreeNode } from './TreeNode.js';
 import { JsonNode } from './JsonNode.js';
 import { DELIMITER, SecretType } from './SecretsManager.js';
-import { errorMessage, logger } from './common.js';
+import { describeSecret, errorMessage, logger } from './common.js';
 import stringify from 'safe-stable-stringify';
 
 export const ROOT = 'file';
@@ -115,7 +115,7 @@ export class FileNode extends TreeNode {
     path: string,
     value: SecretType | Record<string, any>
   ): Promise<SecretNode> {
-    logger.debug(`Entered FileNode.setValue - ${path} - ${value}`);
+    logger.debug(`Entered FileNode.setValue - ${path} - ${describeSecret(value)}`);
     const [, fileName, ...subpath] = path.split(DELIMITER);
     logger.debug(`FileNode decoded ${path}: fileName=${fileName} subpath=${subpath}`);
 
@@ -157,11 +157,11 @@ export class FileNode extends TreeNode {
       obj = {};
     }
 
-    logger.debug(`Got contents of file: ${JSON.stringify(obj)}`);
+    logger.debug(`Got contents of file: ${describeSecret(obj)}`);
 
     // Handle nested path creation
     if (subpath && subpath.length > 0) {
-      logger.debug(`We had a subpath: ${subpath} - and current obj: ${JSON.stringify(obj)}`);
+      logger.debug(`We had a subpath: ${subpath} - and current obj: ${describeSecret(obj)}`);
 
       // Ensure obj is a record for nested operations
       if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) {
@@ -185,7 +185,7 @@ export class FileNode extends TreeNode {
       const finalKey = subpath[subpath.length - 1];
       current[finalKey] = value;
 
-      logger.debug(`Updated nested object: ${JSON.stringify(obj)}`);
+      logger.debug(`Updated nested object: ${describeSecret(obj)}`);
       secretNode.children = {};
     } else {
       obj = value;
@@ -197,7 +197,7 @@ export class FileNode extends TreeNode {
         ? JSON.stringify(obj, null, 2)
         : JSON.stringify(obj);
 
-      logger.debug(`Updating secret at ${path} to ${fileContent}`);
+      logger.debug(`Updating secret at ${path} to ${describeSecret(obj)}`);
       await writeFile(file, fileContent);
     } catch (writeError) {
       const stack = writeError instanceof Error ? writeError.stack : undefined;

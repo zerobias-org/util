@@ -6,7 +6,7 @@ import { AwsSecretsClient } from './AwsSecretsClient.js';
 import { DELIMITER, SecretType } from './SecretsManager.js';
 import { TreeNode } from './TreeNode.js';
 import { JsonNode } from './JsonNode.js';
-import { logger } from './common.js';
+import { describeSecret, logger } from './common.js';
 
 export const ROOT = 'aws';
 
@@ -20,7 +20,7 @@ async function resolver(node: AwsNode, path: string): Promise<TreeNode[]> {
   logger.debug(`AWSNode decoded ${path}: secretName=${secretName}, subpath=${stringify(subpath)}`);
   const secretString = await node.secretsManager.getSecretString(secretName);
   const json = JSON.parse(secretString);
-  logger.debug('value: ${}', json);
+  logger.debug(`value: ${describeSecret(json)}`);
   let subObj = json;
   if (subpath && subpath.length > 0) {
     // try to index into the object
@@ -114,7 +114,7 @@ export class AwsNode extends TreeNode {
     } else {
       json = value;
     }
-    logger.debug(`Updating secret at ${secretName} to ${stringify(json)}`);
+    logger.debug(`Updating secret at ${secretName} to ${describeSecret(json)}`);
     await this.secretsManager.putSecretValue(secretName, JSON.stringify(json));
 
     return (subpath && subpath.length > 0
