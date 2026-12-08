@@ -1,12 +1,11 @@
 import { IllegalArgumentError } from '@zerobias-org/types-core-js';
-import stringify from 'safe-stable-stringify';
 
 import { SecretNode } from '../generated/model/index.js';
 import { TreeNode } from './TreeNode.js';
 import { SecretType, DELIMITER } from './SecretsManager.js';
 import { JsonNode } from './JsonNode.js';
 import { VaultClient } from './VaultClient.js';
-import { logger } from './common.js';
+import { describeSecret, logger } from './common.js';
 
 export const ROOT = 'vault';
 
@@ -82,16 +81,16 @@ export class VaultNode extends TreeNode {
 
       logger.debug(`Value was not an object, here is the mount=${mount} and vaultPath=${vaultPath} and key=${key}`);
       const val = await this.client.getSecret(mount, key);
-      logger.debug(`Value back from key: ${val}`);
+      logger.debug(`Value back from key: ${describeSecret(val)}`);
       if (val.data) {
-        logger.debug(`Value had data: ${val.data}`);
+        logger.debug(`Value had data: ${describeSecret(val.data)}`);
         json = val.data;
       }
 
       json[key] = value;
     }
 
-    logger.debug(`Upserting to mount=${mount}: vaultPath=${vaultPath} with value=${stringify(json)}`);
+    logger.debug(`Upserting to mount=${mount}: vaultPath=${vaultPath} with value=${describeSecret(json)}`);
     await this.client.upsertSecret(
       mount,
       vaultPath,

@@ -10,7 +10,7 @@ import {
 import { IllegalArgumentError, NoSuchObjectError, UnexpectedError } from '@zerobias-org/types-core-js';
 import { stringify } from 'safe-stable-stringify';
 
-import { errorMessage, logger, Semaphore, sleep } from './common.js';
+import { describeSecret, errorMessage, logger, Semaphore, sleep } from './common.js';
 import { JsonNode } from './JsonNode.js';
 import { DELIMITER, SecretType } from './SecretsManager.js';
 import { TreeNode } from './TreeNode.js';
@@ -122,7 +122,7 @@ export class AwsSsmNode extends TreeNode {
     } else {
       json = value;
     }
-    logger.debug(`Updating secret at ${paramName} to ${stringify(json)}`);
+    logger.debug(`Updating secret at ${paramName} to ${describeSecret(json)}`);
 
     await this.client.send(new PutParameterCommand({
       Name: paramName,

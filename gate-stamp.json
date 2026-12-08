@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "branch": "fix/zbb-prerelease-publish-tag",
+  "branch": "fix/no-secret-values-in-logs",
   "packages": {
     "@zerobias-org/dev-stack": {
       "version": "1.0.2",
@@ -529,8 +529,8 @@
     },
     "@zerobias-org/util-secrets-manager": {
       "version": "2.0.20",
-      "sourceHash": "9f0e6f388dfddbcee6c9bcd5151205ffe4fe038e5eac4e8df30154017441e237",
-      "testHash": "7d8a21809b925f19525e2c030c6bba6930355e8f58180e2c6b08a56fc07fa983",
+      "sourceHash": "55897f958328e15e5ec16498d864992db25a66f78ef7c10bd2bb65fdae2f352d",
+      "testHash": "f6d5c1a16803c15c1abeaf5388c04e6584d5b666c98a6dfc692a5dedf0e769b9",
       "tasks": {
         "lint": "passed",
         "compile": "passed",
@@ -541,8 +541,8 @@
       },
       "tests": {
         "unit": {
-          "expected": 53,
-          "ran": 53,
+          "expected": 55,
+          "ran": 55,
           "status": "passed"
         },
         "integration": {
