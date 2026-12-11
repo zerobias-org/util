@@ -246,6 +246,24 @@ Consumers resolve build-tools at `1.+`, which is why enforcement is opt-in per r
 than a default. The content-side rules and the fix procedure are documented in the meta-repo
 (`docs/ElementContentRules.md`).
 
+### zb.typescript-connector / zb.typescript-collectorbot — documentation rules
+
+`validateDocumentation` (part of `validate`) runs `DocumentationRules` (`module/DocumentationRules.kt`).
+The catalog (dataloader `CatalogFiles`) and the "Connect to" KB generator both read the user doc from
+the published tarball, and neither complains when it is missing: the doc falls back to README.md, and a
+linked file that wasn't published only logs a warning. The check flags:
+
+- `zerobias.documentation` not set, or naming a file that doesn't exist. When it isn't set, an unwired
+  `USERGUIDE.md` is still checked, so the report lists everything the fix needs
+- the doc, or a file it links to, not covered by package.json `files` (npm gitignore-style matching)
+- a relative markdown link or image that doesn't resolve
+- a local `<img src>` tag: the dataloader rewrites and uploads markdown links only
+- a `connectionProfile.yml` field (minus `x-ui-hidden`) or a `parameters.yml` parameter the doc never
+  names. `$ref`'d profiles aren't resolved
+
+Mode: `zb.docRules` in the root `gradle.properties`, `warn` (default) or `enforce`, the same opt-in as
+`zb.elementRules`.
+
 ## Dependencies
 
 ```kotlin
