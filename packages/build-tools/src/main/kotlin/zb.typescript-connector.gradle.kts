@@ -24,6 +24,21 @@ tasks.named("validate") {
     dependsOn(validateConnector)
 }
 
+// User documentation the catalog and the "Connect to" KB read from the tarball.
+// Warn-only unless the repo sets zb.docRules=enforce. See DocumentationRules.
+val validateDocumentation by tasks.registering {
+    group = "lifecycle"
+    description = "Check zerobias.documentation and the files it links to are published"
+    doLast {
+        com.zerobias.buildtools.module.DocumentationRules.runFor(
+            project, com.zerobias.buildtools.module.DocumentationRules.Kind.CONNECTOR)
+    }
+}
+
+tasks.named("validate") {
+    dependsOn(validateDocumentation)
+}
+
 // ── generate-kb dispatch (Connect-to KB regeneration) ────────────────────────
 //
 // Pluggable publish side-effect, modelled on zb.schema's TS-twin: register a

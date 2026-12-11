@@ -74,6 +74,21 @@ tasks.named("validate") {
     dependsOn(validateCollectorbot)
 }
 
+// User documentation the catalog and the "Connect to" KB read from the tarball.
+// Warn-only unless the repo sets zb.docRules=enforce. See DocumentationRules.
+val validateDocumentation by tasks.registering {
+    group = "lifecycle"
+    description = "Check zerobias.documentation and the files it links to are published"
+    doLast {
+        com.zerobias.buildtools.module.DocumentationRules.runFor(
+            project, com.zerobias.buildtools.module.DocumentationRules.Kind.COLLECTORBOT)
+    }
+}
+
+tasks.named("validate") {
+    dependsOn(validateDocumentation)
+}
+
 // ════════════════════════════════════════════════════════════
 // LINT — eslint on src/
 // ════════════════════════════════════════════════════════════
