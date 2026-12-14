@@ -1017,12 +1017,12 @@ val gate by tasks.registering {
 // for monorepo SourceHasher.hashTests, now unified here via the shared
 // SourceHasher implementation.
 //
-// package.json excluded by default — version field gets patched during
-// publish, which would invalidate the hash. (SourceHasher does have a
-// version-strip special case if a plugin explicitly opts in by listing
-// package.json in sourceFiles — content/schema plugins do that.)
-// package-lock.json excluded — npm ci may regenerate it slightly differently
-// across environments.
+// package.json and lockfiles are not in these defaults. Plugins opt in by
+// listing them in sourceFiles: SourceHasher strips the package's own version
+// from package.json and from a listed lockfile, so release bumps and
+// `npm install` rewrites don't invalidate the stamp. zb.schema lists
+// package.json; zb.typescript and zb.typescript-collectorbot list package.json
+// and the lockfiles, so dependency-only changes (Renovate) re-gate.
 //
 // Defaults are TypeScript-module shape (api.yml, tsconfig.json, src/, test/).
 // Other plugins (zb.schema, future zb.content opt-ins) can override via
