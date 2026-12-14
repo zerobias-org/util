@@ -26,14 +26,14 @@ export function prepareGradleEnv(): Record<string, string> {
     if (found) env.JAVA_HOME = found;
   }
 
-  // Suppress Java 21 native access warnings
+  // Suppress Java 21 native access warnings in the gradle client JVM. Not
+  // passed as -Dorg.gradle.jvmargs: that replaced the repo's own daemon
+  // jvmargs and made the daemon incompatible with lifecycle runs (spawned
+  // with plain process.env), so every zbb command started a second daemon.
   const jvmArgs = '--enable-native-access=ALL-UNNAMED';
   env.GRADLE_OPTS = env.GRADLE_OPTS
     ? `${env.GRADLE_OPTS} ${jvmArgs}`
     : jvmArgs;
-
-  const daemonArgs = `-Dorg.gradle.jvmargs=${jvmArgs}`;
-  env.GRADLE_OPTS = `${env.GRADLE_OPTS} ${daemonArgs}`;
 
   return env;
 }
@@ -148,7 +148,11 @@ export function loadProjectCache(root: string): Record<string, string> | null {
 export function buildProjectCache(root: string, wrapper: string): Record<string, string> {
   let output: string;
   try {
-    output = execFileSync(wrapper, ['-q', 'projectPaths'], {
+    // `:projectPaths` + --configure-on-demand configures only the root project:
+    // the task reads the project registry, which needs no subproject configured.
+    // A bare `projectPaths` makes gradle configure every project to find tasks
+    // of that name (~11s on a 300-package repo vs ~0.4s).
+    output = execFileSync(wrapper, ['-q', '--configure-on-demand', ':projectPaths'], {
       cwd: root,
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -157,10 +161,10 @@ export function buildProjectCache(root: string, wrapper: string): Record<string,
     });
   } catch (err: any) {
     const stderr = err.stderr || '';
-    if (stderr.includes("Task 'projectPaths' not found")) {
+    if (/task 'projectPaths' not found/i.test(stderr)) {
       return {};
     }
-    throw new Error(`Failed to run '${wrapper} -q projectPaths':\n${stderr}`);
+    throw new Error(`Failed to run '${wrapper} -q --configure-on-demand :projectPaths':\n${stderr}`);
   }
 
   const projects: Record<string, string> = {};
