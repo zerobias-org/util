@@ -404,4 +404,49 @@ class SourceHasherTest {
             "gitignored build output is intentionally untracked — must NOT trip the guard"
         }
     }
+
+    private fun lockfile(version: String, lodash: String) = """
+        {"name":"@x/y","version":"$version","lockfileVersion":3,"requires":true,
+         "packages":{"":{"name":"@x/y","version":"$version","dependencies":{"lodash":"^4"}},
+                     "node_modules/lodash":{"version":"$lodash"}}}
+    """.trimIndent()
+
+    private fun commitLockfile(pkg: File, name: String, content: String, msg: String) {
+        File(pkg, name).writeText(content)
+        runGit(pkg, "add", ".")
+        runGit(pkg, "commit", "-q", "-m", msg)
+    }
+
+    @Test
+    fun `listed lockfile ignores a version-only change of the package itself`(@TempDir tmp: Path) {
+        val pkg = setupGitRepo(tmp)
+        commitLockfile(pkg, "package-lock.json", lockfile("1.0.0", "4.17.20"), "init")
+        val before = SourceHasher.hashSources(pkg, SourceHasher.TYPESCRIPT_SOURCE_FILES, listOf("src"))
+
+        // What a release bump and `npm install` rewrite: the root and packages[""] version.
+        commitLockfile(pkg, "package-lock.json", lockfile("1.0.1", "4.17.20"), "release")
+        assertEquals(before, SourceHasher.hashSources(pkg, SourceHasher.TYPESCRIPT_SOURCE_FILES, listOf("src")))
+    }
+
+    @Test
+    fun `listed lockfile detects a dependency change`(@TempDir tmp: Path) {
+        val pkg = setupGitRepo(tmp)
+        commitLockfile(pkg, "package-lock.json", lockfile("1.0.0", "4.17.20"), "init")
+        val before = SourceHasher.hashSources(pkg, SourceHasher.TYPESCRIPT_SOURCE_FILES, listOf("src"))
+
+        // A transitive bump (Renovate, lockfile maintenance) changes only the lockfile.
+        commitLockfile(pkg, "package-lock.json", lockfile("1.0.0", "4.17.21"), "deps")
+        assertNotEquals(before, SourceHasher.hashSources(pkg, SourceHasher.TYPESCRIPT_SOURCE_FILES, listOf("src")))
+    }
+
+    @Test
+    fun `lockfile reached through files stays raw`(@TempDir tmp: Path) {
+        // Content packages ship npm-shrinkwrap.json via `files`; their hashes must not change.
+        val pkg = setupGitRepo(tmp)
+        commitLockfile(pkg, "npm-shrinkwrap.json", lockfile("1.0.0", "4.17.20"), "init")
+        val before = SourceHasher.hashSources(pkg, emptyList(), emptyList(), listOf("npm-shrinkwrap.json"))
+
+        commitLockfile(pkg, "npm-shrinkwrap.json", lockfile("1.0.1", "4.17.20"), "release")
+        assertNotEquals(before, SourceHasher.hashSources(pkg, emptyList(), emptyList(), listOf("npm-shrinkwrap.json")))
+    }
 }

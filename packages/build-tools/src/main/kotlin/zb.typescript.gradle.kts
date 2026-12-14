@@ -21,6 +21,9 @@ plugins {
 }
 
 val zb = extensions.getByType<ZbExtension>()
+
+// Stamp covers package.json and the lockfile too, so dependency-only changes re-gate.
+extra["sourceFiles"] = com.zerobias.buildtools.util.SourceHasher.TYPESCRIPT_SOURCE_FILES
 val npmDistTag: String = extra["npmDistTag"] as String
 @Suppress("UNCHECKED_CAST")
 val npmDistTags: List<String> = extra["npmDistTags"] as List<String>
