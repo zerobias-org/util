@@ -363,5 +363,9 @@ export function resolveCommandForCwd(repoRoot: string, baseCommand: string): str
 
   const newRest = [...rest];
   newRest[taskIdx] = `${projectPath}:${taskName}`;
+  // Configure only this package (and what its tasks depend on), not all
+  // ~300 projects. Scoped runs only: root tasks such as versionStandardPackages
+  // read other projects' extensions, which on-demand would leave unconfigured.
+  if (!newRest.includes('--configure-on-demand')) newRest.splice(taskIdx, 0, '--configure-on-demand');
   return [cmd, ...newRest].join(' ');
 }

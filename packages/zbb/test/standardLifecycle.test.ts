@@ -155,7 +155,7 @@ describe('resolveCommandForCwd — subproject prefix rewrite', () => {
     });
     process.chdir(join(repoRoot, 'package/github/github'));
     const result = resolveCommandForCwd(repoRoot, './gradlew build');
-    assert.equal(result, './gradlew :github:github:build');
+    assert.equal(result, './gradlew --configure-on-demand :github:github:build');
   });
 
   it('preserves leading flags when rewriting the task', async () => {
@@ -165,7 +165,7 @@ describe('resolveCommandForCwd — subproject prefix rewrite', () => {
     });
     process.chdir(join(repoRoot, 'package/github/github'));
     const result = resolveCommandForCwd(repoRoot, './gradlew --info build');
-    assert.equal(result, './gradlew --info :github:github:build');
+    assert.equal(result, './gradlew --info --configure-on-demand :github:github:build');
   });
 
   it('skips rewrite if the task is already prefixed with a colon', async () => {
