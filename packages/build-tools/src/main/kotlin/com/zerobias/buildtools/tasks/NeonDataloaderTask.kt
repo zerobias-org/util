@@ -35,10 +35,10 @@ import java.nio.file.Files
  *
  * Required env (resolved from the slot via vault refs in each plugin's
  * zbb.yaml):
- *   ZB_TOKEN  — ZeroBias platform API key. Must belong to a superuser, or
- *               to a principal that is org-admin of the org context the
- *               request is made against. The service rejects everything
- *               else with 403.
+ *   ZB_TOKEN  — ZeroBias platform API key. It must belong to a superuser, or
+ *               to a member of the org the request is made in (this task
+ *               names none, so dana picks one of the key owner's orgs). The
+ *               service answers everything else with 403.
  *
  * Optional env:
  *   ZB_ENV                 — the ZeroBias environment (`prod`, `uat`, `qa` or `ci`; `dev` is
@@ -159,7 +159,8 @@ abstract class NeonDataloaderTask : DefaultTask() {
     /**
      * Optional parent branch name (default branch the new branch is forked
      * from). When unset, the service uses its configured default
-     * (typically `content-master`).
+     * (typically `content-master`). Only a superuser's key may name another
+     * branch: the service answers any other key that does with 403.
      */
     @get:Input
     @get:Optional
@@ -167,7 +168,8 @@ abstract class NeonDataloaderTask : DefaultTask() {
 
     /**
      * Backstop expiry in seconds. If unset, the service uses its default
-     * (10800 = 3h).
+     * (10800 = 3h). That default is also the most a key that is not a
+     * superuser's gets: the service cuts a larger value down to it.
      */
     @get:Input
     @get:Optional
@@ -734,7 +736,7 @@ fun missingTokenMessage(taskName: String): String =
     "$taskName: ZB_TOKEN is not set (or is blank). Under CI=true the dataloader check fails rather than " +
     "skip the load, since a skipped load would let the gate pass without loading the package. The " +
     "dataloader-service creates the content-master branch only for a ZB_TOKEN that is a ZeroBias API key " +
-    "of a superuser or of an admin of the package's org: expose one to this job."
+    "of a superuser or of a member of the org the request is made in: expose one to this job."
 
 const val DATALOADER_TASK_NAME = "dataloaderExec"
 
