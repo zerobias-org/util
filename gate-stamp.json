@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "branch": "fix/zbb-npm-router",
+  "branch": "fix/zbb-npm-allow-remote",
   "packages": {
     "@zerobias-org/dev-stack": {
       "version": "1.0.2",
@@ -614,9 +614,9 @@
       }
     },
     "@zerobias-org/zbb": {
-      "version": "1.0.20",
-      "sourceHash": "bb7fe6238d17bfcfb07af72d13d860c6950ae36563aa2d7c3da7de9cb2281c35",
-      "testHash": "a437083da1dc6dae23ea245629c566ee7b340fa80a52a1c154a0de76d0315f50",
+      "version": "1.0.21",
+      "sourceHash": "aecf0adae0e399da54d125fd70ef118ddad0adc910a108022ba59c8611583d55",
+      "testHash": "a17b6747e61ff4f5b94803c8f278b5b35f96ba58f1af0ac6605ee5e6c981601d",
       "tasks": {
         "lint": "passed",
         "compile": "passed",
