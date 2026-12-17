@@ -113,6 +113,7 @@ describe('ZB_ENV npm config', () => {
     assert.equal(env.npm_config_registry, router);
     assert.equal(env.npm_config_replace_registry_host, 'pkg.zerobias.org');
     assert.equal(env.npm_config_script_shell, '/bin/bash');
+    assert.equal(env.npm_config_allow_remote, 'all');
     for (const scope of ['@zerobias-org', '@zerobias-com', '@auditlogic', '@auditmation', '@devsupply']) {
       assert.equal(env[`npm_config_${scope}:registry`], router, scope);
     }
@@ -124,6 +125,8 @@ describe('ZB_ENV npm config', () => {
     assert.equal(env['npm_config_@zerobias-org:registry'], 'https://pkg.zerobias.org/');
     assert.equal(env.npm_config_registry, undefined);
     assert.equal(env.npm_config_script_shell, undefined);
+    // npm 12 refuses a lockfile's tarball URLs on other hosts unless allowed, whatever the target.
+    assert.equal(env.npm_config_allow_remote, 'all');
   });
 
   it('the daemon drift check watches ZB_ENV, its URL defaults and the npm keys', () => {
