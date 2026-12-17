@@ -177,6 +177,13 @@ export function renderZbEnvNpmrc(target: ZbEnvTarget): string {
  * router (`routerUrl`), and npm runs scripts under bash: dash, Debian's sh,
  * drops env names such as `npm_config_@zerobias-org:registry`, which would
  * send npm started by a script back to the repo's .npmrc.
+ *
+ * Every target also allows remote tarballs. A lockfile keeps each tarball's
+ * URL on the host it was published to (registry.npmjs.org, npm.pkg.github.com,
+ * pkg.zerobias.org), while zbb sends the registries elsewhere, so npm sees
+ * those URLs as remote. npm 12 (Node 24) refuses remote fetches by default
+ * (`allow-remote=none`, EALLOWREMOTE), which broke `npm ci` and `npx` in
+ * zbb's runs; npm 11 and earlier fetched them.
  */
 export function zbEnvNpmEnv(
   target: ZbEnvTarget,
@@ -197,6 +204,7 @@ export function zbEnvNpmEnv(
     env.npm_config_script_shell = '/bin/bash';
   }
   for (const scope of ZEROBIAS_SCOPES) env[`npm_config_${scope}:registry`] = registry;
+  env.npm_config_allow_remote = 'all';
   return env;
 }
 
