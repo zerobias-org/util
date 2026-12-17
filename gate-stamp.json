@@ -616,7 +616,7 @@
     "@zerobias-org/zbb": {
       "version": "1.0.20",
       "sourceHash": "bb7fe6238d17bfcfb07af72d13d860c6950ae36563aa2d7c3da7de9cb2281c35",
-      "testHash": "2d04291a173864d3e2bbb148c64f95b63a823e166a86a369cb40acea61d0a4f8",
+      "testHash": "a437083da1dc6dae23ea245629c566ee7b340fa80a52a1c154a0de76d0315f50",
       "tasks": {
         "lint": "passed",
         "compile": "passed",
