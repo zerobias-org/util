@@ -172,6 +172,18 @@ describe('ZB_ENV npm config', () => {
       assert.equal(env.npm_config_userconfig, undefined);
     });
 
+    it("routes each non-prod environment to its own registry, with that environment's key", async () => {
+      // Keys no other test uses: a zbb run keeps the router it started for the same registry and key.
+      for (const name of ['ci', 'qa', 'uat']) {
+        await applyZbEnvNpm(parseZbEnv(name), { env: { ZB_TOKEN: `${name}-own-key` }, zbbDir, slotName: 'local', startRouter });
+      }
+      assert.deepEqual(started.map(({ upstream, token }) => [upstream, token]), [
+        ['https://ci.pkg.zerobias.org', 'ci-own-key'],
+        ['https://qa.pkg.zerobias.org', 'qa-own-key'],
+        ['https://uat.pkg.zerobias.org', 'uat-own-key'],
+      ]);
+    });
+
     it('starts no router for prod', async () => {
       const env: NodeJS.ProcessEnv = { ZB_TOKEN: 'prod-key' };
       await applyZbEnvNpm(prod, { env, zbbDir, startRouter });
