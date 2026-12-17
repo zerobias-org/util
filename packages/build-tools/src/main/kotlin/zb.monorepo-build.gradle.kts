@@ -37,6 +37,7 @@ import com.zerobias.buildtools.util.ExecUtils
 import com.zerobias.buildtools.util.PathConstants.ZBB_GRADLE_DIR
 import com.zerobias.buildtools.util.declareNodeModulesOutput
 import org.gradle.api.tasks.Exec
+import com.zerobias.buildtools.util.ZbbDispatch
 
 @Suppress("UNCHECKED_CAST")
 val graphService = (project.extensions.extraProperties["monorepoGraphService"]
@@ -1379,6 +1380,7 @@ fun registerDockerTasksForPackage(
     }
 
     // ── dockerBuild ────────────────────────────────────────────────────
+    ZbbDispatch.skipDockerWhenAsked(subproject)
     subproject.tasks.register("dockerBuild") {
         group = "docker"
         description = "Build Docker image $imageTag for ${pkg.name}"

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "branch": "task/task-62",
+  "branch": "fix/zbb-npm-router",
   "packages": {
     "@zerobias-org/dev-stack": {
       "version": "1.0.2",
@@ -614,9 +614,9 @@
       }
     },
     "@zerobias-org/zbb": {
-      "version": "1.0.19",
-      "sourceHash": "fc1e8eb56198a82f7b4e3e57ccc7575b6065c2cddb7116481cefd77e58557008",
-      "testHash": "22778595dd7726a2d1b61ddc75a95af8490b98e33aab490f2c5de9d7eaf757a2",
+      "version": "1.0.20",
+      "sourceHash": "bb7fe6238d17bfcfb07af72d13d860c6950ae36563aa2d7c3da7de9cb2281c35",
+      "testHash": "a437083da1dc6dae23ea245629c566ee7b340fa80a52a1c154a0de76d0315f50",
       "tasks": {
         "lint": "passed",
         "compile": "passed",

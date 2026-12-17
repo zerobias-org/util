@@ -37,11 +37,15 @@ import com.zerobias.buildtools.appliance.ApplianceDebExtension
 import com.zerobias.buildtools.appliance.ApplianceExtension
 import com.zerobias.buildtools.monorepo.RegistryInjectionService
 import com.zerobias.buildtools.util.declareNodeModulesOutput
+import com.zerobias.buildtools.util.ZbbDispatch
 
 plugins {
     id("base")
     id("com.github.node-gradle.node")
 }
+
+// A machine that builds through zbb only (a workspace) takes no Gradle run zbb didn't start (ZbbDispatch).
+ZbbDispatch.check(project)
 
 // Extend the stock `base` plugin's `clean` task to also remove `dist/`
 // (tsc/bun output). Stock `base` only removes build/, leaving stale
