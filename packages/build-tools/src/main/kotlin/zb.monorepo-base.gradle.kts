@@ -31,6 +31,10 @@ import com.zerobias.buildtools.util.PathConstants.ZBB_GRADLE_DIR
 import org.gradle.api.tasks.Exec
 import org.gradle.build.event.BuildEventsListenerRegistry
 import org.gradle.kotlin.dsl.support.serviceOf
+import com.zerobias.buildtools.util.ZbbDispatch
+
+// A machine that builds through zbb only (a workspace) takes no Gradle run zbb didn't start (ZbbDispatch).
+ZbbDispatch.check(project)
 
 val monorepoAll = (project.findProperty("monorepo.all") as? String)?.toBoolean() ?: false
 val monorepoBase = project.findProperty("monorepo.base") as? String

@@ -10,6 +10,7 @@
  *   zbb <anything else>                           → gradle wrapper
  */
 
+import { existsSync } from 'node:fs';
 import { SlotManager } from './slot/SlotManager.js';
 import type { Slot } from './slot/Slot.js';
 import { isSlotLevelVar } from './slot/SlotEnvironment.js';
@@ -163,7 +164,7 @@ async function prepareSlot(
       `[zbb] hermetic env: stripped ${stripped.length} undeclared shell var(s): ${stripped.sort().join(', ')}`,
     );
   }
-  applyZbEnvNpm(parseZbEnv(process.env[ZB_ENV_VAR]), { command: options?.command, repoRoot });
+  await applyZbEnvNpm(parseZbEnv(process.env[ZB_ENV_VAR]), { command: options?.command, repoRoot, slotName: slot.name });
 
   return repoRoot;
 }
@@ -204,6 +205,24 @@ function monorepoScopeOpts(scope: PackageScope | null): { scopePackage?: string 
   // 'invalid' — caller should have rejected upstream. Pass no scope so
   // we don't silently succeed on a full-repo run.
   return undefined;
+}
+
+/** Ships in an image that has no Docker: zbb then runs every gate as `--skip-docker`. */
+const SKIP_DOCKER_FILE = '/etc/zbb/skip-docker';
+
+/**
+ * Marks the Gradle runs this process starts as zbb's. build-tools refuses
+ * any other Gradle run on a machine that builds through zbb only (a
+ * workspace: ZBB_REQUIRE_ZBB=1 or /etc/zbb/require-zbb), so nothing there
+ * goes around zbb. With `skipDocker` (`--skip-docker`, or ZBB_SKIP_DOCKER=1
+ * where there is no Docker) build-tools skips the image build and the tests
+ * that run the image, and the gate stamp records them as skipped. Gradle
+ * reads ORG_GRADLE_PROJECT_* per build, so a daemon can't carry them over.
+ */
+function markGradleDispatch(skipDocker: boolean): void {
+  process.env.ORG_GRADLE_PROJECT_zbbDispatched = 'true';
+  if (skipDocker) process.env.ORG_GRADLE_PROJECT_zbbSkipDocker = 'true';
+  else delete process.env.ORG_GRADLE_PROJECT_zbbSkipDocker;
 }
 
 /**
@@ -280,6 +299,8 @@ export async function main(argv: string[]): Promise<void> {
 
 async function _main(argv: string[]): Promise<void> {
   let args = argv.slice(2);
+  // Read before prepareSlot's seal strips the env var. A workspace, which has no Docker, sets it and ships the file.
+  const skipDockerHere = process.env.ZBB_SKIP_DOCKER === '1' || existsSync(SKIP_DOCKER_FILE);
 
   // Global --stack flag: parsed first so --slot handler can use it.
   // Usage: zbb --slot local --stack hub start
@@ -349,7 +370,7 @@ async function _main(argv: string[]): Promise<void> {
   // Stack subcommands
   if (command === 'stack') {
     const slot = await requireLoadedSlot();
-    applyZbEnvNpm(parseZbEnv(slot.env.get(ZB_ENV_VAR) ?? process.env[ZB_ENV_VAR]), { command });
+    await applyZbEnvNpm(parseZbEnv(slot.env.get(ZB_ENV_VAR) ?? process.env[ZB_ENV_VAR]), { command, slotName: slot.name });
     return handleStack(args.slice(1), slot);
   }
 
@@ -473,6 +494,7 @@ async function _main(argv: string[]): Promise<void> {
 
   // Publish Gradle plugins/libs to GitHub Packages Maven
   if (command === 'publishRemote') {
+    markGradleDispatch(skipDockerHere);
     runGradle(['publishAllPublicationsToGitHubPackagesRepository', ...args.slice(1)]);
     return;
   }
@@ -569,8 +591,9 @@ async function _main(argv: string[]): Promise<void> {
       // (see 57s build-tools build that reported "up-to-date"). Falling
       // through to the bash -c path lets PR #76's --console=plain
       // injection stream raw gradle output to the terminal.
-      applyZbEnvToShell({ command, repoRoot: findRepoRoot(process.cwd()) });
+      await applyZbEnvToShell({ command, repoRoot: findRepoRoot(process.cwd()) });
       const { spawnStandardLifecycleAndExit } = await import('./standardLifecycle.js');
+      markGradleDispatch(parsed.skipDocker || skipDockerHere);
       return spawnStandardLifecycleAndExit(
         ownerDir,
         command,
@@ -606,6 +629,7 @@ async function _main(argv: string[]): Promise<void> {
 
     // gate --check fast path: no slot, no stack, no preflight
     if (command === 'gate' && parsed.check) {
+      markGradleDispatch(parsed.skipDocker || skipDockerHere);
       if (isMonorepo) {
         // Same invalid-scope guard as the main lifecycle path — we
         // don't want a gate --check from a non-workspace subdir to
@@ -782,6 +806,8 @@ async function _main(argv: string[]): Promise<void> {
       refreshGradleDaemonEnv(process.env, watched, console.log);
     }
 
+    markGradleDispatch(parsed.skipDocker || skipDockerHere);
+
     // Spawn — canonical verbs (clean/build/test/gate/version/publish/dockerBuild)
     // go through the TUI/monorepo or standard-lifecycle dispatchers, which add
     // monorepo flags, subproject prefixing, and the TUI display. Any other
@@ -833,8 +859,9 @@ async function _main(argv: string[]): Promise<void> {
     const stack = await resolveStackForCwd(slot, process.env.ZB_STACK);
     await prepareSlot(slot, { stack });
   } else {
-    applyZbEnvToShell({ repoRoot: findRepoRoot(process.cwd()) });
+    await applyZbEnvToShell({ repoRoot: findRepoRoot(process.cwd()) });
   }
+  markGradleDispatch(skipDockerHere);
   runGradle(args);
 }
 

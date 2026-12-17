@@ -25,6 +25,10 @@ import com.zerobias.buildtools.tasks.ShowSlotTask
 import com.zerobias.buildtools.util.ChangelogWriter
 import com.zerobias.buildtools.util.ExecUtils
 import com.zerobias.buildtools.util.VersionBumper
+import com.zerobias.buildtools.util.ZbbDispatch
+
+// A machine that builds through zbb only (a workspace) takes no Gradle run zbb didn't start (ZbbDispatch).
+ZbbDispatch.check(project)
 
 tasks.register("listSlots", ListSlotsTask::class.java, project)
 tasks.register("showSlot", ShowSlotTask::class.java, project)

@@ -177,6 +177,7 @@ ZB_ENV            optional target environment (prod|uat|qa|ci); absent unless se
 When it's set:
 - `resolveEffectiveEnv` overlays the env's `ZB_PLATFORM_URL`, `DATALOADER_SERVICE_URL` and `PUBLISH_ORG_REGISTRY_URL`. A stack override or a non-default value wins.
 - `applyZbEnvNpm` points npm at a generated `~/.zbb/npm/<env>.npmrc`, sets the scope registries in npm's env, and normalizes lockfile hosts on exit. It skips `publish`/`publishRemote`.
+- For ci/qa/uat it starts the npm router (`lib/env/npmRouter.ts`) in a child process and makes it npm's registry: the ZeroBias scopes go to `<env>.pkg.zerobias.org` with `ZB_TOKEN`, everything else to npmjs, and download URLs come back on pkg.zerobias.org. That environment's Verdaccio serves only the ZeroBias scopes, so pointing npm's default registry at it 403s every public package. The router asks for a port picked from the slot name (`npmRouterPort`), so npm's env, which a Gradle daemon keeps, stays the same from run to run; it stops when zbb exits.
 - build-tools' `util/ZbEnv.kt` mirrors the URL table for Gradle runs without zbb. Keep the two in sync.
 
 Stack-scoped vars (live in `<slot>/stacks/<stack>/.env`, sourced on cd):
@@ -430,6 +431,8 @@ Derived paths:
 ---
 
 ## Gradle Integration
+
+Every Gradle run zbb starts carries `ORG_GRADLE_PROJECT_zbbDispatched=true` (`markGradleDispatch` in cli.ts). On a machine that builds through zbb only (`ZBB_REQUIRE_ZBB=1` or `/etc/zbb/require-zbb`, which the WAIDE workspace images ship) build-tools' `ZbbDispatch` refuses any Gradle run without it. `--skip-docker`, `ZBB_SKIP_DOCKER=1` or `/etc/zbb/skip-docker` adds `ORG_GRADLE_PROJECT_zbbSkipDocker=true`: build-tools skips the image build and the tests that run the image, and the gate stamp records them as skipped.
 
 `zbb` acts as a smart Gradle wrapper:
 

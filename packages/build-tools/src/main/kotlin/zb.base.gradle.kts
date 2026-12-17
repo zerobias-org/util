@@ -13,10 +13,15 @@ import com.zerobias.buildtools.tasks.checkedDataloaderEnv
 import com.zerobias.buildtools.util.PathConstants.ZBB_GRADLE_DIR
 import org.gradle.build.event.BuildEventsListenerRegistry
 import org.gradle.kotlin.dsl.support.serviceOf
+import com.zerobias.buildtools.util.ZbbDispatch
 
 // ────────────────────────────────────────────────────────────
 // Extension: project-level configuration
 // ────────────────────────────────────────────────────────────
+// A machine that builds through zbb only (a workspace) takes no Gradle run zbb didn't start (ZbbDispatch).
+ZbbDispatch.check(project)
+ZbbDispatch.skipDockerWhenAsked(project)
+
 val zb = extensions.create<ZbExtension>("zb").apply {
     // Auto-detect vendor from parent directory name
     vendor.convention(project.projectDir.parentFile.name)

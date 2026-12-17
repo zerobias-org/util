@@ -15,9 +15,12 @@
  *
  * Every environment's Verdaccio serves the same storage and authenticates the
  * token against its own platform, so lockfiles keep prod's host. A non-prod
- * environment rewrites those URLs to its host when npm fetches them
- * (`replace-registry-host`), and zbb rewrites any it records back to the
- * canonical host before it exits.
+ * environment's Verdaccio serves only the ZeroBias scopes, so for one zbb
+ * starts its npm router (npmRouter.ts) and makes it npm's registry: the scopes
+ * go to the environment's registry with ZB_TOKEN, everything else to npmjs.
+ * npm sends a lockfile's pkg.zerobias.org downloads there too
+ * (`replace-registry-host`), and zbb rewrites any env-host URL it records back
+ * to the canonical host before it exits.
  *
  * KEEP IN SYNC with build-tools' `com.zerobias.buildtools.util.ZbEnv`, which
  * derives the same URL defaults when Gradle runs without zbb.
@@ -27,6 +30,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { getZbbDir } from '../config.js';
+import { startNpmRouterProcess } from './npmRouter.js';
+import type { NpmRouterOptions, NpmRouterServer } from './npmRouter.js';
 
 export const ZB_ENV_VAR = 'ZB_ENV';
 
@@ -168,18 +173,28 @@ export function renderZbEnvNpmrc(target: ZbEnvTarget): string {
  * The npm env that makes every npm run use `target`'s registry: the user and
  * global config files replaced by the generated ones, and the registry
  * settings that must beat a repo's .npmrc (project config outranks the user
- * file, env outranks both).
+ * file, env outranks both). For a non-prod target they all point at the npm
+ * router (`routerUrl`), and npm runs scripts under bash: dash, Debian's sh,
+ * drops env names such as `npm_config_@zerobias-org:registry`, which would
+ * send npm started by a script back to the repo's .npmrc.
  */
-export function zbEnvNpmEnv(target: ZbEnvTarget, npmrcPath: string, globalPath: string): Record<string, string> {
-  const registry = `https://${target.registryHost}/`;
+export function zbEnvNpmEnv(
+  target: ZbEnvTarget,
+  npmrcPath: string,
+  globalPath: string,
+  routerUrl: string,
+): Record<string, string> {
   const env: Record<string, string> = {
     NPM_CONFIG_USERCONFIG: npmrcPath,
     NPM_CONFIG_GLOBALCONFIG: globalPath,
     [NPMRC_MARKER]: npmrcPath,
   };
+  let registry = `https://${target.registryHost}/`;
   if (target.registryHost !== CANONICAL_REGISTRY_HOST) {
+    registry = routerUrl;
     env.npm_config_registry = registry;
     env.npm_config_replace_registry_host = CANONICAL_REGISTRY_HOST;
+    env.npm_config_script_shell = '/bin/bash';
   }
   for (const scope of ZEROBIAS_SCOPES) env[`npm_config_${scope}:registry`] = registry;
   return env;
@@ -187,8 +202,47 @@ export function zbEnvNpmEnv(target: ZbEnvTarget, npmrcPath: string, globalPath: 
 
 /** Every env var {@link applyZbEnvNpm} may set; the Gradle-daemon drift check watches them with ZB_ENV. */
 export function zbEnvWatchedKeys(): string[] {
-  const keys = Object.keys(zbEnvNpmEnv(TARGETS.get('ci')!, '', ''));
+  const keys = Object.keys(zbEnvNpmEnv(TARGETS.get('ci')!, '', '', ''));
   return [ZB_ENV_VAR, ...ZB_ENV_DEFAULT_KEYS, ...keys];
+}
+
+/**
+ * The port the npm router asks for in slot `slotName`: one of 47000–47999,
+ * picked from the slot's name. The router's URL is in npm's env, which a
+ * Gradle daemon keeps from its start (gradleDaemon.ts restarts a daemon whose
+ * env drifted), so a slot's router keeps one URL from run to run. Without a
+ * slot, or when the port is taken, the router takes any free one.
+ */
+export function npmRouterPort(slotName: string | undefined): number {
+  if (!slotName) return 0;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < slotName.length; i += 1) {
+    hash = Math.imul(hash ^ slotName.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  return 47000 + (hash % 1000);
+}
+
+/** Starts the npm router for a target; tests pass their own. */
+export type NpmRouterStarter = (options: NpmRouterOptions) => Promise<NpmRouterServer>;
+
+/** The router this process started, and the registry and key it routes to: one per zbb run. */
+let runningRouter: { key: string; server: NpmRouterServer } | null = null;
+
+/** The URL of a router for `target` with `token`, started on the first call and reused after. */
+async function npmRouterUrl(
+  target: ZbEnvTarget,
+  token: string | undefined,
+  slotName: string | undefined,
+  start: NpmRouterStarter,
+): Promise<string> {
+  const upstream = `https://${target.registryHost}`;
+  const key = JSON.stringify([upstream, token ?? '']);
+  if (runningRouter?.key === key) return runningRouter.server.url;
+  runningRouter?.server.close();
+  runningRouter = null;
+  const server = await start({ upstream, token, port: npmRouterPort(slotName) });
+  runningRouter = { key, server };
+  return server.url;
 }
 
 /** The config key npm reads from an env var name (`npm_config_` prefix, `_` → `-`, lower case), or null. */
@@ -210,7 +264,7 @@ function deleteNpmConfig(env: NodeJS.ProcessEnv, configKeys: ReadonlySet<string>
 export function clearZbEnvNpm(env: NodeJS.ProcessEnv = process.env): void {
   if (!env[NPMRC_MARKER]) return;
   const configKeys = new Set(
-    Object.keys(zbEnvNpmEnv(TARGETS.get('ci')!, '', '')).map(npmConfigKey).filter((k): k is string => !!k),
+    Object.keys(zbEnvNpmEnv(TARGETS.get('ci')!, '', '', '')).map(npmConfigKey).filter((k): k is string => !!k),
   );
   deleteNpmConfig(env, configKeys);
   delete env[NPMRC_MARKER];
@@ -228,13 +282,21 @@ let exitHookRepo: string | null = null;
  * Point every npm run this process starts at `target`'s registry: write the
  * generated npmrc and set the npm env on `env`. With no target, or for a
  * release command, it only clears what an earlier run set. For a non-prod
- * target it also restores canonical lockfile hosts in `repoRoot` now (left by
+ * target it starts the npm router (ZB_TOKEN from `env`; the port from
+ * `slotName`) and restores canonical lockfile hosts in `repoRoot` now (left by
  * a manual install in a slot shell) and again when the process exits.
  */
-export function applyZbEnvNpm(
+export async function applyZbEnvNpm(
   target: ZbEnvTarget | null,
-  options: { command?: string; repoRoot?: string | null; zbbDir?: string; env?: NodeJS.ProcessEnv } = {},
-): void {
+  options: {
+    command?: string;
+    repoRoot?: string | null;
+    zbbDir?: string;
+    env?: NodeJS.ProcessEnv;
+    slotName?: string;
+    startRouter?: NpmRouterStarter;
+  } = {},
+): Promise<void> {
   const env = options.env ?? process.env;
   clearZbEnvNpm(env);
   if (!target || (options.command && RELEASE_COMMANDS.has(options.command))) return;
@@ -246,7 +308,10 @@ export function applyZbEnvNpm(
   writeIfChanged(npmrcPath, renderZbEnvNpmrc(target));
   writeIfChanged(globalPath, '# Empty on purpose: zbb keeps npm off the machine-wide npmrc.\n');
 
-  const npmEnv = zbEnvNpmEnv(target, npmrcPath, globalPath);
+  const routerUrl = target.registryHost === CANONICAL_REGISTRY_HOST
+    ? ''
+    : await npmRouterUrl(target, env.ZB_TOKEN, options.slotName, options.startRouter ?? startNpmRouterProcess);
+  const npmEnv = zbEnvNpmEnv(target, npmrcPath, globalPath, routerUrl);
   deleteNpmConfig(env, new Set(Object.keys(npmEnv).map(npmConfigKey).filter((k): k is string => !!k)));
   Object.assign(env, npmEnv);
 
@@ -263,7 +328,7 @@ export function applyZbEnvNpm(
  * the command's env: apply the shell's ZB_ENV — its canonical name, the URL
  * defaults wherever the shell holds no hand-picked value, and the npm config.
  */
-export function applyZbEnvToShell(options: { command?: string; repoRoot?: string | null } = {}): void {
+export async function applyZbEnvToShell(options: { command?: string; repoRoot?: string | null } = {}): Promise<void> {
   const target = parseZbEnv(process.env[ZB_ENV_VAR]);
   if (target) {
     const env: Record<string, string> = {};
@@ -274,7 +339,7 @@ export function applyZbEnvToShell(options: { command?: string; repoRoot?: string
     overlayZbEnv(env, target, new Set());
     Object.assign(process.env, env);
   }
-  applyZbEnvNpm(target, options);
+  await applyZbEnvNpm(target, options);
 }
 
 /** Tell the user (on stderr, synchronously, so it survives process exit) which lockfiles were rewritten. */

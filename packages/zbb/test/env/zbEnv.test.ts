@@ -6,8 +6,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   applyZbEnvNpm, clearZbEnvNpm, isZbEnvDefaultValue, keepsAmbientOverZbEnvDefault, normalizeLockfileHosts,
-  normalizeRepoLockfiles, overlayZbEnv, parseZbEnv, renderZbEnvNpmrc, zbEnvDefaults, zbEnvNpmEnv, zbEnvWatchedKeys,
+  normalizeRepoLockfiles, npmRouterPort, overlayZbEnv, parseZbEnv, renderZbEnvNpmrc, zbEnvDefaults, zbEnvNpmEnv,
+  zbEnvWatchedKeys,
 } from '../../lib/env/zbEnv.js';
+import type { NpmRouterOptions } from '../../lib/env/npmRouter.js';
 
 const ci = parseZbEnv('ci')!;
 const prod = parseZbEnv('prod')!;
@@ -103,49 +105,89 @@ describe('ZB_ENV npm config', () => {
     assert.match(npmrc, /^@zerobias-org:registry=https:\/\/pkg\.zerobias\.org\/$/m);
   });
 
-  it('the npm env replaces the user and global config files and carries the scope registries', () => {
-    const env = zbEnvNpmEnv(ci, '/z/ci.npmrc', '/z/global.npmrc');
+  it('a non-prod npm env makes the router the registry for npm and every ZeroBias scope, with scripts under bash', () => {
+    const router = 'http://127.0.0.1:47123/';
+    const env = zbEnvNpmEnv(ci, '/z/ci.npmrc', '/z/global.npmrc', router);
     assert.equal(env.NPM_CONFIG_USERCONFIG, '/z/ci.npmrc');
     assert.equal(env.NPM_CONFIG_GLOBALCONFIG, '/z/global.npmrc');
-    assert.equal(env['npm_config_@zerobias-com:registry'], 'https://ci.pkg.zerobias.org/');
-    assert.equal(env.npm_config_registry, 'https://ci.pkg.zerobias.org/');
+    assert.equal(env.npm_config_registry, router);
     assert.equal(env.npm_config_replace_registry_host, 'pkg.zerobias.org');
-    assert.equal(zbEnvNpmEnv(prod, 'u', 'g').npm_config_registry, undefined);
+    assert.equal(env.npm_config_script_shell, '/bin/bash');
+    for (const scope of ['@zerobias-org', '@zerobias-com', '@auditlogic', '@auditmation', '@devsupply']) {
+      assert.equal(env[`npm_config_${scope}:registry`], router, scope);
+    }
+    assert.ok(!Object.values(env).some(v => v.includes('ci.pkg.zerobias.org')));
+  });
+
+  it("prod's npm env sends the scopes to pkg.zerobias.org and leaves npm's registry and shell alone", () => {
+    const env = zbEnvNpmEnv(prod, 'u', 'g', '');
+    assert.equal(env['npm_config_@zerobias-org:registry'], 'https://pkg.zerobias.org/');
+    assert.equal(env.npm_config_registry, undefined);
+    assert.equal(env.npm_config_script_shell, undefined);
   });
 
   it('the daemon drift check watches ZB_ENV, its URL defaults and the npm keys', () => {
     const keys = zbEnvWatchedKeys();
-    for (const k of ['ZB_ENV', 'ZB_PLATFORM_URL', 'NPM_CONFIG_USERCONFIG', 'npm_config_@zerobias-org:registry']) {
+    for (const k of ['ZB_ENV', 'ZB_PLATFORM_URL', 'NPM_CONFIG_USERCONFIG', 'npm_config_registry', 'npm_config_@zerobias-org:registry']) {
       assert.ok(keys.includes(k), k);
     }
   });
 
+  it("a slot's router asks for the same port every run, one of 47000-47999; without a slot, any", () => {
+    assert.equal(npmRouterPort('local'), npmRouterPort('local'));
+    assert.ok(npmRouterPort('local') >= 47000 && npmRouterPort('local') <= 47999);
+    assert.notEqual(npmRouterPort('local'), npmRouterPort('cs-dev'));
+    assert.equal(npmRouterPort(undefined), 0);
+  });
+
   describe('applyZbEnvNpm', () => {
     let zbbDir: string;
-    beforeEach(() => { zbbDir = mkdtempSync(join(tmpdir(), 'zbb-npm-')); });
+    let started: NpmRouterOptions[];
+    const startRouter = async (options: NpmRouterOptions) => {
+      started.push(options);
+      const port = 47000 + started.length;
+      return { url: `http://127.0.0.1:${port}/`, port, close: () => {} };
+    };
+    beforeEach(() => {
+      zbbDir = mkdtempSync(join(tmpdir(), 'zbb-npm-'));
+      started = [];
+    });
     afterEach(() => rmSync(zbbDir, { recursive: true, force: true }));
 
-    it('writes the npmrc and sets the env, replacing any other spelling of the same npm key', () => {
-      const env: NodeJS.ProcessEnv = { NPM_CONFIG_REGISTRY: 'https://elsewhere/', npm_config_userconfig: '/home/me/.npmrc' };
-      applyZbEnvNpm(ci, { env, zbbDir });
+    it("starts the router for the env's registry with ZB_TOKEN, and replaces any other spelling of the same npm key", async () => {
+      const env: NodeJS.ProcessEnv = {
+        ZB_TOKEN: 'ci-key', NPM_CONFIG_REGISTRY: 'https://elsewhere/', npm_config_userconfig: '/home/me/.npmrc',
+        'npm_config_@zerobias-org:registry': 'http://127.0.0.1:9/', npm_config_script_shell: '/bin/sh',
+      };
+      await applyZbEnvNpm(ci, { env, zbbDir, slotName: 'local', startRouter });
 
+      assert.deepEqual(started, [{ upstream: 'https://ci.pkg.zerobias.org', token: 'ci-key', port: npmRouterPort('local') }]);
       const npmrc = join(zbbDir, 'npm', 'ci.npmrc');
       assert.equal(readFileSync(npmrc, 'utf-8'), renderZbEnvNpmrc(ci));
       assert.equal(env.NPM_CONFIG_USERCONFIG, npmrc);
-      assert.equal(env.npm_config_registry, 'https://ci.pkg.zerobias.org/');
+      assert.equal(env.npm_config_registry, 'http://127.0.0.1:47001/');
+      assert.equal(env['npm_config_@zerobias-org:registry'], 'http://127.0.0.1:47001/');
+      assert.equal(env.npm_config_script_shell, '/bin/bash');
       assert.equal(env.NPM_CONFIG_REGISTRY, undefined);
       assert.equal(env.npm_config_userconfig, undefined);
     });
 
-    it('a release command or no ZB_ENV clears what zbb set, and leaves a user npm env without the marker alone', () => {
+    it('starts no router for prod', async () => {
+      const env: NodeJS.ProcessEnv = { ZB_TOKEN: 'prod-key' };
+      await applyZbEnvNpm(prod, { env, zbbDir, startRouter });
+      assert.deepEqual(started, []);
+      assert.equal(env['npm_config_@zerobias-org:registry'], 'https://pkg.zerobias.org/');
+    });
+
+    it('a release command or no ZB_ENV clears what zbb set, and leaves a user npm env without the marker alone', async () => {
       const env: NodeJS.ProcessEnv = {};
-      applyZbEnvNpm(ci, { env, zbbDir });
-      applyZbEnvNpm(ci, { env, zbbDir, command: 'publish' });
+      await applyZbEnvNpm(ci, { env, zbbDir, startRouter });
+      await applyZbEnvNpm(ci, { env, zbbDir, command: 'publish', startRouter });
       assert.deepEqual(Object.keys(env).filter(k => /npm_config|ZBB_NPMRC/i.test(k)), []);
 
       const own: NodeJS.ProcessEnv = { NPM_CONFIG_USERCONFIG: '/runner/.npmrc' };
       clearZbEnvNpm(own);
-      applyZbEnvNpm(null, { env: own, zbbDir });
+      await applyZbEnvNpm(null, { env: own, zbbDir, startRouter });
       assert.equal(own.NPM_CONFIG_USERCONFIG, '/runner/.npmrc');
     });
   });
