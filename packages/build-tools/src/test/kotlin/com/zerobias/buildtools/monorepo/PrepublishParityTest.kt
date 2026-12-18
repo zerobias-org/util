@@ -102,9 +102,11 @@ class PrepublishParityTest {
 
     private fun runParity(bashScript: File, serviceDir: File, rootDir: File, label: String) {
         val bashDeps = runBashDryRun(bashScript, serviceDir, rootDir)
-        val kotlinDeps = runKotlinDryRun(serviceDir, rootDir)
+        val kotlinResult = Prepublish.resolve(serviceDir, rootDir, Prepublish.Options(dryRun = true))
+        val kotlinDeps = kotlinResult.dependencies
 
-        val onlyInBash = bashDeps.keys - kotlinDeps.keys
+        // Kotlin leaves out peers and test-only imports on purpose; the JS script does not.
+        val onlyInBash = bashDeps.keys - kotlinDeps.keys - kotlinResult.excludedDeps
         val onlyInKotlin = kotlinDeps.keys - bashDeps.keys
         val versionMismatches = bashDeps.keys.intersect(kotlinDeps.keys).filter { key ->
             bashDeps[key] != kotlinDeps[key]
@@ -165,10 +167,5 @@ class PrepublishParityTest {
             }
         }
         return deps
-    }
-
-    private fun runKotlinDryRun(serviceDir: File, rootDir: File): Map<String, String> {
-        val result = Prepublish.resolve(serviceDir, rootDir, Prepublish.Options(dryRun = true))
-        return result.dependencies
     }
 }

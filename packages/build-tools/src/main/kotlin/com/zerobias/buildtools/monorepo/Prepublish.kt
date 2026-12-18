@@ -21,6 +21,13 @@ import java.io.File
  *    with the resolved dependency set, sorted alphabetically, no devDependencies,
  *    plus root overrides copied verbatim
  *
+ * Two deliberate differences from the JS script: a package's own `peerDependencies`
+ * and `optionalDependencies` stay out of `dependencies` (a peer copied in at the
+ * workspace's pinned version makes consumers install a second copy of it), and
+ * imports found only in test files (`*.spec.*`, `*.test.*`) are not runtime deps.
+ * [Result.excludedDeps] names what these rules left out, so the parity test can
+ * ignore exactly those.
+ *
  * **Parity contract:** the output must be byte-identical to what the bash/JS
  * script writes for the same input. This is enforced by fixture-based parity
  * tests in `PrepublishParityTest`.
@@ -103,6 +110,8 @@ object Prepublish {
         val addedDeps: List<String>,
         val missingDeps: List<String>,
         val outputPath: File,
+        /** Packages left out on purpose: the package's own peers and optional deps, and test-only imports. */
+        val excludedDeps: Set<String> = emptySet(),
     )
 
     /**
@@ -167,6 +176,17 @@ object Prepublish {
 
         // ── Scan all sources ──
         val scannedImports = scanImports(serviceDir)
+        val testOnlyImports = scanTestImports(serviceDir) - scannedImports
+
+        // The package's own peers and optional deps: the consumer provides them.
+        // A name the package also lists in its own `dependencies` stays a dependency.
+        val ownDependencies = stringMapField(servicePackageJson, "dependencies").keys
+        val peerNames = buildSet {
+            for (pkg in listOf(servicePackageJson, outputPackageJson)) {
+                addAll(stringMapField(pkg, "peerDependencies").keys)
+                addAll(stringMapField(pkg, "optionalDependencies").keys)
+            }
+        } - ownDependencies
 
         // Shell scripts: scanned if NOT skipping build tools, OR if files-array contains *.sh
         val filesArray = listField<String>(servicePackageJson, "files")
@@ -229,6 +249,10 @@ object Prepublish {
         }
         requiredDeps.addAll(transitiveDeps)
 
+        val excludedDeps = requiredDeps.filter { it in peerNames }.toMutableSet()
+        requiredDeps.removeAll(excludedDeps)
+        excludedDeps.addAll(testOnlyImports - requiredDeps)
+
         // ── Resolve each required dep ──
         val newDependencies = mutableMapOf<String, String>()
         val addedDeps = mutableListOf<String>()
@@ -288,6 +312,7 @@ object Prepublish {
                 addedDeps = addedDeps,
                 missingDeps = missingDeps,
                 outputPath = outputPackageJsonPath,
+                excludedDeps = excludedDeps,
             )
         }
 
@@ -324,6 +349,7 @@ object Prepublish {
             addedDeps = addedDeps,
             missingDeps = missingDeps,
             outputPath = outputPackageJsonPath,
+            excludedDeps = excludedDeps,
         )
     }
 
@@ -399,13 +425,19 @@ object Prepublish {
     private val IMPORT_FILE_EXTENSIONS = listOf(".ts", ".js", ".mts", ".mjs")
     private val IMPORT_SKIP_DIRS = setOf("node_modules", "dist", ".git", "coverage", "test", "tests", "__tests__")
 
+    /** Test files beside the source (Angular `*.spec.ts`, Jest/Vitest `*.test.ts`). */
+    private val TEST_FILE_REGEX = Regex("""\.(spec|test)\.(ts|js|mts|mjs)$""")
+
+    fun isTestFile(file: File): Boolean = TEST_FILE_REGEX.containsMatchIn(file.name)
+
     /**
-     * Scan TS/JS source files for `import`/`require` statements.
+     * Scan TS/JS source files for `import`/`require` statements, skipping test files.
      * Returns the set of distinct package names referenced.
      */
     fun scanImports(serviceDir: File): Set<String> {
         val imports = mutableSetOf<String>()
         scanDirectoryForFiles(serviceDir, IMPORT_FILE_EXTENSIONS, IMPORT_SKIP_DIRS) { file ->
+            if (isTestFile(file)) return@scanDirectoryForFiles
             val content = file.readText()
             for (match in FROM_REGEX.findAll(content)) {
                 extractPackageName(match.groupValues[1])?.let { imports.add(it) }
@@ -448,6 +480,21 @@ object Prepublish {
             } catch (_: Exception) { /* ignore parse errors */ }
         }
 
+        return imports
+    }
+
+    /** Package names imported by the test files that [scanImports] skips. */
+    fun scanTestImports(serviceDir: File): Set<String> {
+        val imports = mutableSetOf<String>()
+        scanDirectoryForFiles(serviceDir, IMPORT_FILE_EXTENSIONS, IMPORT_SKIP_DIRS) { file ->
+            if (!isTestFile(file)) return@scanDirectoryForFiles
+            val content = file.readText()
+            for (regex in listOf(FROM_REGEX, BARE_IMPORT_REGEX, REQUIRE_REGEX)) {
+                for (match in regex.findAll(content)) {
+                    extractPackageName(match.groupValues[1])?.let { imports.add(it) }
+                }
+            }
+        }
         return imports
     }
 
