@@ -203,7 +203,8 @@ object Prepublish {
             }
         }
 
-        // The package's own peers and optional deps: the consumer provides them.
+        // The package's own peers (the consumer provides them) and optional deps (npm installs
+        // them from the package's own `optionalDependencies`). Neither belongs in `dependencies`.
         // A name the package also lists in its own `dependencies` stays a dependency.
         val peerNames = buildSet {
             for (pkg in listOf(servicePackageJson, outputPackageJson)) {
@@ -255,6 +256,12 @@ object Prepublish {
         requiredDeps.removeAll(transitivePeers.toSet())
         excludedDeps.addAll(transitivePeers)
         excludedDeps.addAll(testOnlyImports - requiredDeps)
+        // The JS script still expands an excluded workspace package; report what that would have added.
+        for (pkg in excludedDeps.toSet()) {
+            if (workspacePackageJsons.containsKey(pkg)) {
+                excludedDeps.addAll(getWorkspaceTransitiveDeps(pkg, workspacePackageJsons) - requiredDeps)
+            }
+        }
 
         // ── Resolve each required dep ──
         val newDependencies = mutableMapOf<String, String>()
@@ -411,6 +418,7 @@ object Prepublish {
      * Single source of truth for "does this dependency set get a schemaVersion,
      * and what is it". Shared by [resolve]'s write path and [resolveSchemaVersion]
      * so the stamped value and the gate's recorded value cannot diverge.
+     * It reads the final `dependencies`, so a hydra package listed only as a peer gets no stamp.
      */
     internal fun schemaVersionFor(dependencyNames: Set<String>, rootDir: File): String? =
         if (HYDRA_STAMP_TRIGGERS.any { dependencyNames.contains(it) }) {
@@ -428,8 +436,12 @@ object Prepublish {
     private val IMPORT_FILE_EXTENSIONS = listOf(".ts", ".js", ".mts", ".mjs")
     private val IMPORT_SKIP_DIRS = setOf("node_modules", "dist", ".git", "coverage", "test", "tests", "__tests__")
 
-    /** Test files beside the source (Angular `*.spec.ts`, Jest/Vitest `*.test.ts`) and test setup files. */
-    private val TEST_FILE_REGEX = Regex("""(\.(spec|test)|^(test-setup|setup-tests|setupTests))\.(ts|js|mts|mjs)$""")
+    /**
+     * Test and tooling files beside the source: `*.spec.ts`, `*.test.ts`, `*.e2e-spec.ts`, Cypress
+     * `*.cy.ts`, Storybook `*.stories.ts`, and the setup files `test.ts`, `test-setup.ts`, `setupTests.ts`.
+     */
+    private val TEST_FILE_REGEX =
+        Regex("""(\.(spec|test|e2e-spec|cy|stories)|^(test|test-setup|setup-tests|setupTests))\.(ts|js|mts|mjs)$""")
 
     fun isTestFile(file: File): Boolean = TEST_FILE_REGEX.containsMatchIn(file.name)
 

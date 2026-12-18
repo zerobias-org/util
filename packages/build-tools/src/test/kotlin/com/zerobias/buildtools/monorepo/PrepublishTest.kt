@@ -546,6 +546,20 @@ class PrepublishTest {
 
         assertEquals(emptySet<String>(), result.dependencies.keys)
         assertTrue("@test/sdk" in result.excludedDeps)
+        assertTrue("axios" in result.excludedDeps, "what the JS script would add by expanding the peer is reported")
+    }
+
+    @Test
+    fun `resolve keeps optionalDependencies out of dependencies`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = angularLikeWorkspace(root, """
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": {}, "optionalDependencies": { "lodash": "^4.17.21" } }
+        """)
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(dryRun = true))
+
+        assertFalse("lodash" in result.dependencies)
+        assertTrue("lodash" in result.excludedDeps)
     }
 
     @Test
@@ -569,9 +583,17 @@ class PrepublishTest {
         File(pkg, "src").mkdirs()
         File(pkg, "src/setupTests.js").writeText("require('jest-dom-thing');")
         File(pkg, "src/test-setup-helpers.ts").writeText("import x from 'runtime-pkg';")
+        File(pkg, "src/test.ts").writeText("import 'karma-thing';")
+        File(pkg, "src/app.e2e-spec.ts").writeText("import { browser } from 'protractor';")
+        File(pkg, "src/login.cy.ts").writeText("import 'cypress';")
+        File(pkg, "src/button.stories.ts").writeText("import type { Meta } from '@storybook/angular';")
+        File(pkg, "src/contest.ts").writeText("import y from 'other-runtime-pkg';")
 
-        assertEquals(setOf("runtime-pkg"), Prepublish.scanImports(pkg))
-        assertEquals(setOf("zone-testing-thing", "jest-dom-thing"), Prepublish.scanTestImports(pkg))
+        assertEquals(setOf("runtime-pkg", "other-runtime-pkg"), Prepublish.scanImports(pkg))
+        assertEquals(
+            setOf("zone-testing-thing", "jest-dom-thing", "karma-thing", "protractor", "cypress", "@storybook/angular"),
+            Prepublish.scanTestImports(pkg),
+        )
     }
 
     @Test
