@@ -521,6 +521,60 @@ class PrepublishTest {
     }
 
     @Test
+    fun `a workspace peer's own dependencies stay out too`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        File(root, "package.json").writeText("""
+            {
+              "name": "@test/root",
+              "private": true,
+              "workspaces": ["packages/lib", "packages/sdk"],
+              "dependencies": { "axios": "^1.0.0" }
+            }
+        """.trimIndent())
+        val sdkDir = File(root, "packages/sdk").apply { mkdirs() }
+        File(sdkDir, "package.json").writeText("""
+            { "name": "@test/sdk", "version": "2.0.0", "dependencies": { "axios": "^1.0.0" } }
+        """.trimIndent())
+        val pkgDir = File(root, "packages/lib")
+        File(pkgDir, "src").mkdirs()
+        File(pkgDir, "package.json").writeText("""
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": {}, "peerDependencies": { "@test/sdk": "^2.0.0" } }
+        """.trimIndent())
+        File(pkgDir, "src/index.ts").writeText("import { Api } from '@test/sdk';")
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(dryRun = true))
+
+        assertEquals(emptySet<String>(), result.dependencies.keys)
+        assertTrue("@test/sdk" in result.excludedDeps)
+    }
+
+    @Test
+    fun `a dependency of the ng-packagr target package json is not dropped as a peer`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = angularLikeWorkspace(root, """
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": {}, "peerDependencies": { "lodash": "^4.0.0" } }
+        """, distPkgJson = """
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": { "lodash": "^4.17.21" } }
+        """)
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(targetDir = File(pkgDir, "dist")))
+
+        assertEquals("^4.17.21", result.dependencies["lodash"])
+    }
+
+    @Test
+    fun `scanImports skips test setup files`(@TempDir tmp: Path) {
+        val pkg = tmp.toFile()
+        File(pkg, "test-setup.ts").writeText("import 'zone-testing-thing';")
+        File(pkg, "src").mkdirs()
+        File(pkg, "src/setupTests.js").writeText("require('jest-dom-thing');")
+        File(pkg, "src/test-setup-helpers.ts").writeText("import x from 'runtime-pkg';")
+
+        assertEquals(setOf("runtime-pkg"), Prepublish.scanImports(pkg))
+        assertEquals(setOf("zone-testing-thing", "jest-dom-thing"), Prepublish.scanTestImports(pkg))
+    }
+
+    @Test
     fun `a name in both dependencies and peerDependencies stays a dependency`(@TempDir tmp: Path) {
         val root = tmp.toFile()
         val pkgDir = angularLikeWorkspace(root, """

@@ -28,9 +28,9 @@ import java.io.File
  * [Result.excludedDeps] names what these rules left out, so the parity test can
  * ignore exactly those.
  *
- * **Parity contract:** the output must be byte-identical to what the bash/JS
- * script writes for the same input. This is enforced by fixture-based parity
- * tests in `PrepublishParityTest`.
+ * **Parity contract:** apart from the two differences above, the output must
+ * match what the bash/JS script writes for the same input. This is enforced by
+ * `PrepublishParityTest`, which ignores only the names in [Result.excludedDeps].
  *
  * Used by:
  * - `zb.monorepo-publish` plugin (via PrepublishTask) — full publish flow
@@ -178,16 +178,6 @@ object Prepublish {
         val scannedImports = scanImports(serviceDir)
         val testOnlyImports = scanTestImports(serviceDir) - scannedImports
 
-        // The package's own peers and optional deps: the consumer provides them.
-        // A name the package also lists in its own `dependencies` stays a dependency.
-        val ownDependencies = stringMapField(servicePackageJson, "dependencies").keys
-        val peerNames = buildSet {
-            for (pkg in listOf(servicePackageJson, outputPackageJson)) {
-                addAll(stringMapField(pkg, "peerDependencies").keys)
-                addAll(stringMapField(pkg, "optionalDependencies").keys)
-            }
-        } - ownDependencies
-
         // Shell scripts: scanned if NOT skipping build tools, OR if files-array contains *.sh
         val filesArray = listField<String>(servicePackageJson, "files")
         val hasShellInFiles = filesArray.any { f -> f.endsWith(".sh") || f == "*.sh" || f.contains("*.sh") }
@@ -212,6 +202,15 @@ object Prepublish {
                 putAll(stringMapField(outputPackageJson, "dependencies"))
             }
         }
+
+        // The package's own peers and optional deps: the consumer provides them.
+        // A name the package also lists in its own `dependencies` stays a dependency.
+        val peerNames = buildSet {
+            for (pkg in listOf(servicePackageJson, outputPackageJson)) {
+                addAll(stringMapField(pkg, "peerDependencies").keys)
+                addAll(stringMapField(pkg, "optionalDependencies").keys)
+            }
+        } - existingDeps.keys
 
         // ── Build the requiredDeps set ──
         val requiredDeps = mutableSetOf<String>()
@@ -239,6 +238,10 @@ object Prepublish {
         // Hardcoded additional deps for specific packages
         PACKAGE_ADDITIONAL_DEPS[packageName]?.let { requiredDeps.addAll(it) }
 
+        // Peers go before the transitive expansion, so a workspace peer's own deps stay out too.
+        val excludedDeps = requiredDeps.filter { it in peerNames }.toMutableSet()
+        requiredDeps.removeAll(excludedDeps)
+
         // Workspace transitive expansion: if a required dep IS a workspace pkg,
         // pull in its transitive dependencies recursively
         val transitiveDeps = mutableSetOf<String>()
@@ -248,9 +251,9 @@ object Prepublish {
             }
         }
         requiredDeps.addAll(transitiveDeps)
-
-        val excludedDeps = requiredDeps.filter { it in peerNames }.toMutableSet()
-        requiredDeps.removeAll(excludedDeps)
+        val transitivePeers = requiredDeps.filter { it in peerNames }
+        requiredDeps.removeAll(transitivePeers.toSet())
+        excludedDeps.addAll(transitivePeers)
         excludedDeps.addAll(testOnlyImports - requiredDeps)
 
         // ── Resolve each required dep ──
@@ -425,8 +428,8 @@ object Prepublish {
     private val IMPORT_FILE_EXTENSIONS = listOf(".ts", ".js", ".mts", ".mjs")
     private val IMPORT_SKIP_DIRS = setOf("node_modules", "dist", ".git", "coverage", "test", "tests", "__tests__")
 
-    /** Test files beside the source (Angular `*.spec.ts`, Jest/Vitest `*.test.ts`). */
-    private val TEST_FILE_REGEX = Regex("""\.(spec|test)\.(ts|js|mts|mjs)$""")
+    /** Test files beside the source (Angular `*.spec.ts`, Jest/Vitest `*.test.ts`) and test setup files. */
+    private val TEST_FILE_REGEX = Regex("""(\.(spec|test)|^(test-setup|setup-tests|setupTests))\.(ts|js|mts|mjs)$""")
 
     fun isTestFile(file: File): Boolean = TEST_FILE_REGEX.containsMatchIn(file.name)
 
