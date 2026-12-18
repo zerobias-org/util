@@ -518,6 +518,7 @@ class PrepublishTest {
         val writtenDeps = written["dependencies"] as Map<String, Any?>
         assertFalse("@angular/material" in writtenDeps, "the peer is not copied into dependencies")
         assertTrue(written.containsKey("peerDependencies"), "the peer section is kept")
+        assertEquals("~21.2.14", result.gateDependencies["@angular/material"], "the write path reports it for the gate too")
     }
 
     @Test
@@ -547,6 +548,12 @@ class PrepublishTest {
         assertEquals(emptySet<String>(), result.dependencies.keys)
         assertTrue("@test/sdk" in result.excludedDeps)
         assertTrue("axios" in result.excludedDeps, "what the JS script would add by expanding the peer is reported")
+        assertEquals(mapOf("@test/sdk" to "2.0.0", "axios" to "^1.0.0"), result.gateDependencies)
+        assertEquals(
+            mapOf("axios" to "^1.0.0"),
+            Prepublish.resolveRootDeps(pkgDir, root),
+            "the gate snapshot keeps what the peer pulls in; the workspace version is not a root dep",
+        )
     }
 
     @Test
@@ -612,6 +619,35 @@ class PrepublishTest {
 
         assertEquals("~21.2.14", result.dependencies["@angular/material"])
         assertFalse("@angular/material" in result.excludedDeps)
+    }
+
+    @Test
+    fun `the gate snapshot keeps a package's peers and test-only imports`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = angularLikeWorkspace(root, """
+            {
+              "name": "@test/lib",
+              "version": "1.0.0",
+              "dependencies": { "@test/client": "^2.0.0" },
+              "peerDependencies": { "@angular/material": "^21.0.0", "ts-md5": "^2.0.0" },
+              "peerDependenciesMeta": { "ts-md5": { "optional": true } }
+            }
+        """)
+        val gated = mapOf(
+            "@angular/material" to "~21.2.14",
+            "@test/client" to "^2.0.0",
+            "lodash" to "^4.17.21",
+            "vitest" to "^4.1.0",
+        )
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(dryRun = true))
+        val rootDeps = Prepublish.resolveRootDeps(pkgDir, root)
+
+        assertEquals(setOf("@test/client", "lodash"), result.dependencies.keys)
+        assertEquals(gated, result.gateDependencies)
+        assertEquals(gated.keys.toList(), result.gateDependencies.keys.toList(), "sorted, like dependencies")
+        assertEquals(gated, rootDeps, "a root bump of the peer or of vitest must still re-gate the package")
+        assertEquals(gated.keys.toList(), rootDeps.keys.toList(), "the stamp keeps the order it has today")
     }
 
     @Test

@@ -190,6 +190,39 @@ class ChangeDetectorTest {
     }
 
     @Test
+    fun `a root bump of a package's peer or test-only import still marks it changed`(@TempDir tmp: Path) {
+        val root = setupMonorepo(tmp)
+        fun writeRootPackageJson(lodash: String, vitest: String) = File(root, "package.json").writeText("""
+            {
+              "name": "test-monorepo",
+              "version": "1.0.0",
+              "workspaces": ["packages/foo", "packages/bar"],
+              "dependencies": {"lodash": "$lodash"},
+              "devDependencies": {"vitest": "$vitest"}
+            }
+        """.trimIndent())
+        File(root, "packages/foo/package.json").writeText("""
+            {"name": "@t/foo", "version": "1.0.0", "peerDependencies": {"lodash": "^4.0.0"}}
+        """.trimIndent())
+        File(root, "packages/foo/src/index.ts").writeText("""import _ from 'lodash'; export const foo = _.identity(1);""")
+        File(root, "packages/foo/src/index.spec.ts").writeText("""import { it } from 'vitest';""")
+        writeRootPackageJson(lodash = "^4.0.0", vitest = "^4.0.0")
+        runGit(root, "add", ".")
+        runGit(root, "commit", "-q", "-m", "foo peers on lodash and tests with vitest")
+        val graph = Workspace.buildDependencyGraph(Workspace.discoverWorkspaces(root))
+        // Against HEAD, so only the root bump below can mark a package changed (the default base, HEAD~1, sees foo's edits).
+        fun changedSinceHead() = ChangeDetector.detectChanges(root, graph, overrideBase = "HEAD").changed
+
+        assertEquals(emptySet<String>(), changedSinceHead(), "nothing changed yet")
+
+        writeRootPackageJson(lodash = "^4.1.0", vitest = "^4.0.0")
+        assertEquals(setOf("@t/foo"), changedSinceHead(), "foo builds against its peer lodash; bar uses neither")
+
+        writeRootPackageJson(lodash = "^4.0.0", vitest = "^4.1.0")
+        assertEquals(setOf("@t/foo"), changedSinceHead(), "foo's spec imports vitest; bar uses neither")
+    }
+
+    @Test
     fun `getCurrentBranch returns the active branch`(@TempDir tmp: Path) {
         val root = setupMonorepo(tmp)
         val branch = ChangeDetector.getCurrentBranch(root)
