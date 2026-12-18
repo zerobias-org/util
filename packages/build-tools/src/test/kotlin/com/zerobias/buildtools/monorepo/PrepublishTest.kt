@@ -421,6 +421,235 @@ class PrepublishTest {
         assertEquals("^4.17.21", distDeps["lodash"], "resolved dep should appear in dist/package.json")
     }
 
+    // ── peers and test files ─────────────────────────────────────────
+
+    private fun angularLikeWorkspace(root: File, pkgJson: String, distPkgJson: String? = null): File {
+        File(root, "package.json").writeText("""
+            {
+              "name": "@test/root",
+              "private": true,
+              "workspaces": ["packages/lib"],
+              "dependencies": { "@test/client": "^2.0.0", "lodash": "^4.17.21" },
+              "devDependencies": { "@angular/material": "~21.2.14", "vitest": "^4.1.0", "ts-md5": "^2.0.0" }
+            }
+        """.trimIndent())
+        val pkgDir = File(root, "packages/lib")
+        File(pkgDir, "src").mkdirs()
+        File(pkgDir, "package.json").writeText(pkgJson.trimIndent())
+        File(pkgDir, "src/dialog.ts").writeText("""
+            import { MatDialog } from '@angular/material/dialog';
+            import { Client } from '@test/client';
+            import _ from 'lodash';
+        """.trimIndent())
+        File(pkgDir, "src/dialog.spec.ts").writeText("""
+            import { describe, it } from 'vitest';
+            import _ from 'lodash';
+        """.trimIndent())
+        if (distPkgJson != null) {
+            File(pkgDir, "dist").mkdirs()
+            File(pkgDir, "dist/package.json").writeText(distPkgJson.trimIndent())
+        }
+        return pkgDir
+    }
+
+    @Test
+    fun `scanImports skips spec and test files, scanTestImports reads them`(@TempDir tmp: Path) {
+        val pkg = tmp.toFile()
+        File(pkg, "src").mkdirs()
+        File(pkg, "src/a.ts").writeText("import x from 'runtime-pkg';")
+        File(pkg, "src/a.spec.ts").writeText("import { it } from 'vitest';")
+        File(pkg, "src/b.test.mjs").writeText("import { test } from 'jest-thing';")
+
+        assertEquals(setOf("runtime-pkg"), Prepublish.scanImports(pkg))
+        assertEquals(setOf("vitest", "jest-thing"), Prepublish.scanTestImports(pkg))
+    }
+
+    @Test
+    fun `resolve keeps a package's own peers out of dependencies`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = angularLikeWorkspace(root, """
+            {
+              "name": "@test/lib",
+              "version": "1.0.0",
+              "dependencies": { "@test/client": "^2.0.0" },
+              "peerDependencies": { "@angular/material": "^21.0.0", "ts-md5": "^2.0.0" },
+              "peerDependenciesMeta": { "ts-md5": { "optional": true } }
+            }
+        """)
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(dryRun = true))
+
+        assertEquals(setOf("@test/client", "lodash"), result.dependencies.keys)
+        assertTrue("@angular/material" in result.excludedDeps)
+    }
+
+    @Test
+    fun `resolve leaves test-only imports out and reports them`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = angularLikeWorkspace(root, """
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": {} }
+        """)
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(dryRun = true))
+
+        assertFalse("vitest" in result.dependencies, "a spec-only import is not a runtime dependency")
+        assertEquals("^4.17.21", result.dependencies["lodash"], "an import in both spec and source stays")
+        assertTrue("vitest" in result.excludedDeps)
+        assertFalse("lodash" in result.excludedDeps)
+    }
+
+    @Test
+    fun `resolve reads peers from the ng-packagr target package json too`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = angularLikeWorkspace(root, """
+            { "name": "@test/lib", "version": "1.0.0", "publishConfig": { "directory": "dist" }, "dependencies": {} }
+        """, distPkgJson = """
+            { "name": "@test/lib", "version": "1.0.0", "peerDependencies": { "@angular/material": "^21.0.0" }, "dependencies": { "tslib": "^2.3.0" } }
+        """)
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(targetDir = File(pkgDir, "dist")))
+
+        assertFalse("@angular/material" in result.dependencies)
+        val mapper = com.fasterxml.jackson.databind.ObjectMapper()
+            .registerModule(com.fasterxml.jackson.module.kotlin.KotlinModule.Builder().build())
+        @Suppress("UNCHECKED_CAST")
+        val written = mapper.readValue(File(pkgDir, "dist/package.json"), Map::class.java) as Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val writtenDeps = written["dependencies"] as Map<String, Any?>
+        assertFalse("@angular/material" in writtenDeps, "the peer is not copied into dependencies")
+        assertTrue(written.containsKey("peerDependencies"), "the peer section is kept")
+        assertEquals("~21.2.14", result.gateDependencies["@angular/material"], "the write path reports it for the gate too")
+    }
+
+    @Test
+    fun `a workspace peer's own dependencies stay out too`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        File(root, "package.json").writeText("""
+            {
+              "name": "@test/root",
+              "private": true,
+              "workspaces": ["packages/lib", "packages/sdk"],
+              "dependencies": { "axios": "^1.0.0" }
+            }
+        """.trimIndent())
+        val sdkDir = File(root, "packages/sdk").apply { mkdirs() }
+        File(sdkDir, "package.json").writeText("""
+            { "name": "@test/sdk", "version": "2.0.0", "dependencies": { "axios": "^1.0.0" } }
+        """.trimIndent())
+        val pkgDir = File(root, "packages/lib")
+        File(pkgDir, "src").mkdirs()
+        File(pkgDir, "package.json").writeText("""
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": {}, "peerDependencies": { "@test/sdk": "^2.0.0" } }
+        """.trimIndent())
+        File(pkgDir, "src/index.ts").writeText("import { Api } from '@test/sdk';")
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(dryRun = true))
+
+        assertEquals(emptySet<String>(), result.dependencies.keys)
+        assertTrue("@test/sdk" in result.excludedDeps)
+        assertTrue("axios" in result.excludedDeps, "what the JS script would add by expanding the peer is reported")
+        assertEquals(mapOf("@test/sdk" to "2.0.0", "axios" to "^1.0.0"), result.gateDependencies)
+        assertEquals(
+            mapOf("axios" to "^1.0.0"),
+            Prepublish.resolveRootDeps(pkgDir, root),
+            "the gate snapshot keeps what the peer pulls in; the workspace version is not a root dep",
+        )
+    }
+
+    @Test
+    fun `resolve keeps optionalDependencies out of dependencies`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = angularLikeWorkspace(root, """
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": {}, "optionalDependencies": { "lodash": "^4.17.21" } }
+        """)
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(dryRun = true))
+
+        assertFalse("lodash" in result.dependencies)
+        assertTrue("lodash" in result.excludedDeps)
+    }
+
+    @Test
+    fun `a dependency of the ng-packagr target package json is not dropped as a peer`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = angularLikeWorkspace(root, """
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": {}, "peerDependencies": { "lodash": "^4.0.0" } }
+        """, distPkgJson = """
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": { "lodash": "^4.17.21" } }
+        """)
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(targetDir = File(pkgDir, "dist")))
+
+        assertEquals("^4.17.21", result.dependencies["lodash"])
+    }
+
+    @Test
+    fun `scanImports skips test setup files`(@TempDir tmp: Path) {
+        val pkg = tmp.toFile()
+        File(pkg, "test-setup.ts").writeText("import 'zone-testing-thing';")
+        File(pkg, "src").mkdirs()
+        File(pkg, "src/setupTests.js").writeText("require('jest-dom-thing');")
+        File(pkg, "src/test-setup-helpers.ts").writeText("import x from 'runtime-pkg';")
+        File(pkg, "src/test.ts").writeText("import 'karma-thing';")
+        File(pkg, "src/app.e2e-spec.ts").writeText("import { browser } from 'protractor';")
+        File(pkg, "src/login.cy.ts").writeText("import 'cypress';")
+        File(pkg, "src/button.stories.ts").writeText("import type { Meta } from '@storybook/angular';")
+        File(pkg, "src/contest.ts").writeText("import y from 'other-runtime-pkg';")
+
+        assertEquals(setOf("runtime-pkg", "other-runtime-pkg"), Prepublish.scanImports(pkg))
+        assertEquals(
+            setOf("zone-testing-thing", "jest-dom-thing", "karma-thing", "protractor", "cypress", "@storybook/angular"),
+            Prepublish.scanTestImports(pkg),
+        )
+    }
+
+    @Test
+    fun `a name in both dependencies and peerDependencies stays a dependency`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = angularLikeWorkspace(root, """
+            {
+              "name": "@test/lib",
+              "version": "1.0.0",
+              "dependencies": { "@angular/material": "~21.2.14" },
+              "peerDependencies": { "@angular/material": "^21.0.0" }
+            }
+        """)
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(dryRun = true))
+
+        assertEquals("~21.2.14", result.dependencies["@angular/material"])
+        assertFalse("@angular/material" in result.excludedDeps)
+    }
+
+    @Test
+    fun `the gate snapshot keeps a package's peers and test-only imports`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = angularLikeWorkspace(root, """
+            {
+              "name": "@test/lib",
+              "version": "1.0.0",
+              "dependencies": { "@test/client": "^2.0.0" },
+              "peerDependencies": { "@angular/material": "^21.0.0", "ts-md5": "^2.0.0" },
+              "peerDependenciesMeta": { "ts-md5": { "optional": true } }
+            }
+        """)
+        val gated = mapOf(
+            "@angular/material" to "~21.2.14",
+            "@test/client" to "^2.0.0",
+            "lodash" to "^4.17.21",
+            "vitest" to "^4.1.0",
+        )
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(dryRun = true))
+        val rootDeps = Prepublish.resolveRootDeps(pkgDir, root)
+
+        assertEquals(setOf("@test/client", "lodash"), result.dependencies.keys)
+        assertEquals(gated, result.gateDependencies)
+        assertEquals(gated.keys.toList(), result.gateDependencies.keys.toList(), "sorted, like dependencies")
+        assertEquals(gated, rootDeps, "a root bump of the peer or of vitest must still re-gate the package")
+        assertEquals(gated.keys.toList(), rootDeps.keys.toList(), "the stamp keeps the order it has today")
+    }
+
     @Test
     fun `Workspace exposes publishConfig directory on WorkspacePackage`(@TempDir tmp: Path) {
         val root = tmp.toFile()

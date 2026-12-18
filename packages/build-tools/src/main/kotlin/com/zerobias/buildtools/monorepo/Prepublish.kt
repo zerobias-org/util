@@ -21,9 +21,17 @@ import java.io.File
  *    with the resolved dependency set, sorted alphabetically, no devDependencies,
  *    plus root overrides copied verbatim
  *
- * **Parity contract:** the output must be byte-identical to what the bash/JS
- * script writes for the same input. This is enforced by fixture-based parity
- * tests in `PrepublishParityTest`.
+ * Two deliberate differences from the JS script: a package's own `peerDependencies`
+ * and `optionalDependencies` stay out of `dependencies` (a peer copied in at the
+ * workspace's pinned version makes consumers install a second copy of it), and
+ * imports found only in test files (`*.spec.*`, `*.test.*`) are not runtime deps.
+ * [Result.excludedDeps] names what these rules left out. The package still builds
+ * and tests against those, so [Result.gateDependencies] keeps them, resolved as the
+ * JS script resolves them, and the gate's snapshot ([resolveRootDeps]) reads that.
+ *
+ * **Parity contract:** [Result.gateDependencies] must match what the bash/JS script
+ * writes for the same input, and [Result.dependencies] is that minus
+ * [Result.excludedDeps]. This is enforced by `PrepublishParityTest`.
  *
  * Used by:
  * - `zb.monorepo-publish` plugin (via PrepublishTask) — full publish flow
@@ -103,6 +111,13 @@ object Prepublish {
         val addedDeps: List<String>,
         val missingDeps: List<String>,
         val outputPath: File,
+        /** Packages left out on purpose: the package's own peers and optional deps, and test-only imports. */
+        val excludedDeps: Set<String> = emptySet(),
+        /**
+         * [dependencies] plus each name in [excludedDeps] that resolves, at the version it would have had there,
+         * sorted. The package still builds and tests against those, so the gate's snapshot is taken from this map.
+         */
+        val gateDependencies: Map<String, String> = dependencies,
     )
 
     /**
@@ -167,6 +182,7 @@ object Prepublish {
 
         // ── Scan all sources ──
         val scannedImports = scanImports(serviceDir)
+        val testOnlyImports = scanTestImports(serviceDir) - scannedImports
 
         // Shell scripts: scanned if NOT skipping build tools, OR if files-array contains *.sh
         val filesArray = listField<String>(servicePackageJson, "files")
@@ -192,6 +208,16 @@ object Prepublish {
                 putAll(stringMapField(outputPackageJson, "dependencies"))
             }
         }
+
+        // The package's own peers (the consumer provides them) and optional deps (npm installs
+        // them from the package's own `optionalDependencies`). Neither belongs in `dependencies`.
+        // A name the package also lists in its own `dependencies` stays a dependency.
+        val peerNames = buildSet {
+            for (pkg in listOf(servicePackageJson, outputPackageJson)) {
+                addAll(stringMapField(pkg, "peerDependencies").keys)
+                addAll(stringMapField(pkg, "optionalDependencies").keys)
+            }
+        } - existingDeps.keys
 
         // ── Build the requiredDeps set ──
         val requiredDeps = mutableSetOf<String>()
@@ -219,6 +245,10 @@ object Prepublish {
         // Hardcoded additional deps for specific packages
         PACKAGE_ADDITIONAL_DEPS[packageName]?.let { requiredDeps.addAll(it) }
 
+        // Peers go before the transitive expansion, so a workspace peer's own deps stay out too.
+        val excludedDeps = requiredDeps.filter { it in peerNames }.toMutableSet()
+        requiredDeps.removeAll(excludedDeps)
+
         // Workspace transitive expansion: if a required dep IS a workspace pkg,
         // pull in its transitive dependencies recursively
         val transitiveDeps = mutableSetOf<String>()
@@ -228,6 +258,16 @@ object Prepublish {
             }
         }
         requiredDeps.addAll(transitiveDeps)
+        val transitivePeers = requiredDeps.filter { it in peerNames }
+        requiredDeps.removeAll(transitivePeers.toSet())
+        excludedDeps.addAll(transitivePeers)
+        excludedDeps.addAll(testOnlyImports - requiredDeps)
+        // The JS script still expands an excluded workspace package; report what that would have added.
+        for (pkg in excludedDeps.toSet()) {
+            if (workspacePackageJsons.containsKey(pkg)) {
+                excludedDeps.addAll(getWorkspaceTransitiveDeps(pkg, workspacePackageJsons) - requiredDeps)
+            }
+        }
 
         // ── Resolve each required dep ──
         val newDependencies = mutableMapOf<String, String>()
@@ -281,6 +321,13 @@ object Prepublish {
         // Sort dependencies alphabetically (matches JS Object.keys().sort())
         val sortedDependencies = newDependencies.toSortedMap()
 
+        // The excluded names, resolved as the loop above would (none is in existingDeps), for the gate's snapshot.
+        val gateDependencies = sortedDependencies.toSortedMap()
+        for (pkg in excludedDeps) {
+            if (pkg in IGNORED_PACKAGES || pkg == packageName) continue
+            (workspacePackages[pkg] ?: rootDeps[pkg] ?: rootDevDeps[pkg])?.let { gateDependencies[pkg] = it }
+        }
+
         if (options.dryRun) {
             return Result(
                 dependencies = sortedDependencies,
@@ -288,6 +335,8 @@ object Prepublish {
                 addedDeps = addedDeps,
                 missingDeps = missingDeps,
                 outputPath = outputPackageJsonPath,
+                excludedDeps = excludedDeps,
+                gateDependencies = gateDependencies,
             )
         }
 
@@ -324,6 +373,8 @@ object Prepublish {
             addedDeps = addedDeps,
             missingDeps = missingDeps,
             outputPath = outputPackageJsonPath,
+            excludedDeps = excludedDeps,
+            gateDependencies = gateDependencies,
         )
     }
 
@@ -331,6 +382,13 @@ object Prepublish {
      * Resolve which root deps + overrides this package uses, without writing
      * any files. Used by the gate stamp's rootDeps snapshot. Equivalent to
      * `resolve(... dryRun=true)` followed by extracting the resolved set.
+     *
+     * Reads [Result.gateDependencies], not [Result.dependencies]: a package's peers and
+     * test-only imports stay out of what it publishes, but it still builds and tests
+     * against them. So a root bump of one still invalidates the stamp
+     * ([StampValidator]), marks the package affected (`ChangeDetector`) and counts as
+     * a change for publishing (`PublishChangeDetector`), as it did before they were
+     * left out of `dependencies`.
      *
      * Override values are stored as `JSON.stringify(value)` to preserve type
      * information for the rootDeps drift check (matches TS GateStamp.ts).
@@ -344,8 +402,8 @@ object Prepublish {
         val allRootDeps = rootDeps + rootDevDeps
 
         val resolved = linkedMapOf<String, String>()
-        // Resolved deps that came from root (not workspace)
-        for ((name, version) in result.dependencies) {
+        // Resolved deps that came from root (not workspace), peers and test-only imports included
+        for ((name, version) in result.gateDependencies) {
             if (allRootDeps[name] == version) {
                 resolved[name] = version
             }
@@ -382,6 +440,7 @@ object Prepublish {
      * Single source of truth for "does this dependency set get a schemaVersion,
      * and what is it". Shared by [resolve]'s write path and [resolveSchemaVersion]
      * so the stamped value and the gate's recorded value cannot diverge.
+     * It reads the final `dependencies`, so a hydra package listed only as a peer gets no stamp.
      */
     internal fun schemaVersionFor(dependencyNames: Set<String>, rootDir: File): String? =
         if (HYDRA_STAMP_TRIGGERS.any { dependencyNames.contains(it) }) {
@@ -400,12 +459,22 @@ object Prepublish {
     private val IMPORT_SKIP_DIRS = setOf("node_modules", "dist", ".git", "coverage", "test", "tests", "__tests__")
 
     /**
-     * Scan TS/JS source files for `import`/`require` statements.
+     * Test and tooling files beside the source: `*.spec.ts`, `*.test.ts`, `*.e2e-spec.ts`, Cypress
+     * `*.cy.ts`, Storybook `*.stories.ts`, and the setup files `test.ts`, `test-setup.ts`, `setupTests.ts`.
+     */
+    private val TEST_FILE_REGEX =
+        Regex("""(\.(spec|test|e2e-spec|cy|stories)|^(test|test-setup|setup-tests|setupTests))\.(ts|js|mts|mjs)$""")
+
+    fun isTestFile(file: File): Boolean = TEST_FILE_REGEX.containsMatchIn(file.name)
+
+    /**
+     * Scan TS/JS source files for `import`/`require` statements, skipping test files.
      * Returns the set of distinct package names referenced.
      */
     fun scanImports(serviceDir: File): Set<String> {
         val imports = mutableSetOf<String>()
         scanDirectoryForFiles(serviceDir, IMPORT_FILE_EXTENSIONS, IMPORT_SKIP_DIRS) { file ->
+            if (isTestFile(file)) return@scanDirectoryForFiles
             val content = file.readText()
             for (match in FROM_REGEX.findAll(content)) {
                 extractPackageName(match.groupValues[1])?.let { imports.add(it) }
@@ -448,6 +517,21 @@ object Prepublish {
             } catch (_: Exception) { /* ignore parse errors */ }
         }
 
+        return imports
+    }
+
+    /** Package names imported by the test files that [scanImports] skips. */
+    fun scanTestImports(serviceDir: File): Set<String> {
+        val imports = mutableSetOf<String>()
+        scanDirectoryForFiles(serviceDir, IMPORT_FILE_EXTENSIONS, IMPORT_SKIP_DIRS) { file ->
+            if (!isTestFile(file)) return@scanDirectoryForFiles
+            val content = file.readText()
+            for (regex in listOf(FROM_REGEX, BARE_IMPORT_REGEX, REQUIRE_REGEX)) {
+                for (match in regex.findAll(content)) {
+                    extractPackageName(match.groupValues[1])?.let { imports.add(it) }
+                }
+            }
+        }
         return imports
     }
 

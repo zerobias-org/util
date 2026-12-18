@@ -102,7 +102,15 @@ class PrepublishParityTest {
 
     private fun runParity(bashScript: File, serviceDir: File, rootDir: File, label: String) {
         val bashDeps = runBashDryRun(bashScript, serviceDir, rootDir)
-        val kotlinDeps = runKotlinDryRun(serviceDir, rootDir)
+        val kotlinResult = Prepublish.resolve(serviceDir, rootDir, Prepublish.Options(dryRun = true))
+        // The JS script leaves nothing out, so it must match the gate's set; the published set drops only excludedDeps.
+        val kotlinDeps = kotlinResult.gateDependencies
+        val published = kotlinDeps - kotlinResult.excludedDeps
+        if (published != kotlinResult.dependencies) {
+            throw AssertionError(
+                "$label: dependencies ${kotlinResult.dependencies} is not gateDependencies minus excludedDeps $published",
+            )
+        }
 
         val onlyInBash = bashDeps.keys - kotlinDeps.keys
         val onlyInKotlin = kotlinDeps.keys - bashDeps.keys
@@ -165,10 +173,5 @@ class PrepublishParityTest {
             }
         }
         return deps
-    }
-
-    private fun runKotlinDryRun(serviceDir: File, rootDir: File): Map<String, String> {
-        val result = Prepublish.resolve(serviceDir, rootDir, Prepublish.Options(dryRun = true))
-        return result.dependencies
     }
 }
