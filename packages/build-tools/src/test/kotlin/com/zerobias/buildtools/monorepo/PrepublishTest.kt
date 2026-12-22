@@ -800,4 +800,96 @@ class PrepublishTest {
         assertEquals("\"${'$'}@scope/types\"", rootDeps["@scope/types"],
             "gate stamp snapshot should record the raw \$-reference")
     }
+
+    // ── overrides ────────────────────────────────────────────────────
+
+    /** A clients-like workspace: the root pins types-core-js and overrides it by reference, as clients' root does. */
+    private fun overridesWorkspace(root: File, pkgJson: String): File {
+        File(root, "package.json").writeText("""
+            {
+              "name": "@test/root",
+              "private": true,
+              "workspaces": ["packages/lib"],
+              "dependencies": { "@zerobias-org/types-core-js": "2.0.4", "lodash": "^4.17.21", "express-openapi-validator": "^5.6.0" },
+              "overrides": {
+                "@zerobias-org/types-core-js": "${'$'}@zerobias-org/types-core-js",
+                "axios": "1.19.0",
+                "express-openapi-validator": { "js-yaml": "^5.2.2" }
+              }
+            }
+        """.trimIndent())
+        val pkgDir = File(root, "packages/lib")
+        File(pkgDir, "src").mkdirs()
+        File(pkgDir, "package.json").writeText(pkgJson.trimIndent())
+        File(pkgDir, "src/index.ts").writeText("""
+            import { UUID } from '@zerobias-org/types-core-js';
+            import _ from 'lodash';
+            import { middleware } from 'express-openapi-validator';
+        """.trimIndent())
+        return pkgDir
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun readPackageJson(file: File): Map<String, Any?> =
+        com.fasterxml.jackson.databind.ObjectMapper()
+            .registerModule(com.fasterxml.jackson.module.kotlin.KotlinModule.Builder().build())
+            .readValue(file, Map::class.java) as Map<String, Any?>
+
+    @Test
+    fun `an override that conflicts with the package's own peer is not published, and the rest are`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = overridesWorkspace(root, """
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": {}, "peerDependencies": { "@zerobias-org/types-core-js": "^2.0.4" } }
+        """)
+
+        val result = Prepublish.resolve(pkgDir, root)
+
+        val written = readPackageJson(File(pkgDir, "package.json"))
+        @Suppress("UNCHECKED_CAST")
+        val overrides = written["overrides"] as Map<String, Any?>
+        assertFalse("@zerobias-org/types-core-js" in overrides, "npm refuses 2.0.4 against the peer's ^2.0.4 (EOVERRIDE)")
+        assertEquals("1.19.0", overrides["axios"], "an override of a transitive dependency stays")
+        assertEquals(mapOf("js-yaml" to "^5.2.2"), overrides["express-openapi-validator"], "a nested override without '.' stays")
+        assertEquals(overrides, result.overrides)
+        assertFalse("@zerobias-org/types-core-js" in (written["dependencies"] as Map<*, *>), "the peer stays out of dependencies")
+    }
+
+    @Test
+    fun `an override that matches the package's own peer spec is published`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = overridesWorkspace(root, """
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": {}, "peerDependencies": { "@zerobias-org/types-core-js": "2.0.4" } }
+        """)
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(dryRun = true))
+
+        assertEquals("2.0.4", result.overrides["@zerobias-org/types-core-js"])
+    }
+
+    @Test
+    fun `an override of a dependency resolved from the root is published as before`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = overridesWorkspace(root, """
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": {} }
+        """)
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(dryRun = true))
+
+        assertEquals("2.0.4", result.dependencies["@zerobias-org/types-core-js"])
+        assertEquals("2.0.4", result.overrides["@zerobias-org/types-core-js"], "the dereferenced override matches the dependency")
+        assertEquals(setOf("@zerobias-org/types-core-js", "axios", "express-openapi-validator"), result.overrides.keys)
+    }
+
+    @Test
+    fun `a dry run reports the overrides a publish would write`(@TempDir tmp: Path) {
+        val root = tmp.toFile()
+        val pkgDir = overridesWorkspace(root, """
+            { "name": "@test/lib", "version": "1.0.0", "dependencies": {}, "peerDependencies": { "@zerobias-org/types-core-js": "^2.0.4" } }
+        """)
+
+        val result = Prepublish.resolve(pkgDir, root, Prepublish.Options(dryRun = true))
+
+        assertEquals(setOf("axios", "express-openapi-validator"), result.overrides.keys)
+    }
 }
+
