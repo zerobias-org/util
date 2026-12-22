@@ -25,6 +25,8 @@ import java.io.File
  * and `optionalDependencies` stay out of `dependencies` (a peer copied in at the
  * workspace's pinned version makes consumers install a second copy of it), and
  * imports found only in test files (`*.spec.*`, `*.test.*`) are not runtime deps.
+ * Root overrides are copied in, but not one that conflicts with the package's own spec for a
+ * direct dependency (see [withoutDirectDependencyConflicts]).
  * [Result.excludedDeps] names what these rules left out. The package still builds
  * and tests against those, so [Result.gateDependencies] keeps them, resolved as the
  * JS script resolves them, and the gate's snapshot ([resolveRootDeps]) reads that.
@@ -321,6 +323,17 @@ object Prepublish {
         // Sort dependencies alphabetically (matches JS Object.keys().sort())
         val sortedDependencies = newDependencies.toSortedMap()
 
+        val publishedOverrides = withoutDirectDependencyConflicts(
+            rootOverrides,
+            buildMap {
+                for (pkg in listOf(servicePackageJson, outputPackageJson)) {
+                    putAll(stringMapField(pkg, "peerDependencies"))
+                    putAll(stringMapField(pkg, "optionalDependencies"))
+                }
+                putAll(sortedDependencies)
+            },
+        )
+
         // The excluded names, resolved as the loop above would (none is in existingDeps), for the gate's snapshot.
         val gateDependencies = sortedDependencies.toSortedMap()
         for (pkg in excludedDeps) {
@@ -331,7 +344,7 @@ object Prepublish {
         if (options.dryRun) {
             return Result(
                 dependencies = sortedDependencies,
-                overrides = rootOverrides,
+                overrides = publishedOverrides,
                 addedDeps = addedDeps,
                 missingDeps = missingDeps,
                 outputPath = outputPackageJsonPath,
@@ -347,8 +360,8 @@ object Prepublish {
 
         outputPackageJson["dependencies"] = sortedDependencies
         outputPackageJson.remove("devDependencies")
-        if (rootOverrides.isNotEmpty()) {
-            outputPackageJson["overrides"] = rootOverrides
+        if (publishedOverrides.isNotEmpty()) {
+            outputPackageJson["overrides"] = publishedOverrides
         }
 
         // Stamp the resolved hydra-schema version for packages that consume the
@@ -369,7 +382,7 @@ object Prepublish {
 
         return Result(
             dependencies = sortedDependencies,
-            overrides = rootOverrides,
+            overrides = publishedOverrides,
             addedDeps = addedDeps,
             missingDeps = missingDeps,
             outputPath = outputPackageJsonPath,
@@ -918,6 +931,43 @@ object Prepublish {
     private fun stringMapField(json: Map<String, Any?>, key: String): Map<String, String> {
         val raw = json[key] as? Map<String, Any?> ?: return emptyMap()
         return raw.mapNotNull { (k, v) -> if (v is String) k to v else null }.toMap()
+    }
+
+    /**
+     * The root overrides less each one that would conflict with the published package's own spec
+     * for one of its direct dependencies (`dependencies`, `peerDependencies`, `optionalDependencies`):
+     * an override whose value, or `"."` value for a nested one, differs from that spec.
+     *
+     * npm refuses those outright when it runs in the package's directory, as `npm publish` does:
+     *
+     *     npm error code EOVERRIDE
+     *     npm error Override for @zerobias-org/types-core-js@^2.0.4 conflicts with direct dependency
+     *
+     * The common case is a peer. clients' root pins `"@zerobias-org/types-core-js": "$@zerobias-org/types-core-js"`,
+     * dereferenced to `2.0.4`, and angular-client declares the same package as a peer `^2.0.4`. Before peers were
+     * kept out of `dependencies` the peer was also copied in at `2.0.4`, which matched. Dropping the override costs
+     * nothing: npm applies only the installing project's own overrides, so a published package's are ignored by
+     * its consumers. A nested override without `"."` changes nothing about the dependency itself and stays.
+     */
+    private fun withoutDirectDependencyConflicts(
+        overrides: Map<String, Any?>,
+        directSpecs: Map<String, String>,
+    ): Map<String, Any?> {
+        if (overrides.isEmpty()) return overrides
+        val out = linkedMapOf<String, Any?>()
+        for ((name, value) in overrides) {
+            val own = directSpecs[name]
+            val pinned = value as? String ?: (value as? Map<*, *>)?.get(".") as? String
+            if (own != null && pinned != null && pinned != own) {
+                println(
+                    "  [prepublish] dropping override '$name': '$pinned' would conflict with " +
+                        "the package's own spec '$own' for it (npm EOVERRIDE)",
+                )
+                continue
+            }
+            out[name] = value
+        }
+        return out
     }
 
     /**
